@@ -1,6 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { APP_NAME, APP_VERSION } from '@setforge/core'
+import {
+  APP_NAME,
+  APP_VERSION,
+  emptyLibraryStats,
+  formatBpm,
+  formatDuration
+} from '@setforge/core'
+import type { LibraryStats, Track } from '@setforge/core'
+import type { ImportProgress } from '../../shared/ipc'
 
 type IconName =
   | 'library'
@@ -10,6 +18,7 @@ type IconName =
   | 'export'
   | 'settings'
   | 'search'
+  | 'folder'
 
 type NavId = 'library' | 'playlists' | 'tracks' | 'sync' | 'export' | 'settings'
 
@@ -21,6 +30,14 @@ interface NavItem {
   phase: string
   description: string
 }
+
+interface ToastMessage {
+  id: number
+  kind: 'success' | 'error'
+  message: string
+}
+
+const PAGE_SIZE = 500
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
   library: (
@@ -71,6 +88,12 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
     <>
       <circle cx="11" cy="11" r="7" />
       <path d="m20 20-3.5-3.5" />
+    </>
+  ),
+  folder: (
+    <>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      <path d="M3 10h18" />
     </>
   )
 }
@@ -166,59 +189,181 @@ const NAV_ITEMS: NavItem[] = [
   }
 ]
 
-const STATS = [
-  { label: 'Tracks', value: '0', hint: 'Sin importar todavía' },
-  { label: 'Playlists', value: '0', hint: 'Crea la primera' },
-  { label: 'Analizadas', value: '0%', hint: 'BPM · Key · Energía' },
-  { label: 'Duplicados', value: '—', hint: 'Checker pendiente' }
-]
+function StatsGrid({ stats }: { stats: LibraryStats }): ReactNode {
+  const analyzedPercent =
+    stats.tracks > 0 ? Math.round((stats.analyzed / stats.tracks) * 100) : 0
 
-const CHECKLIST = [
-  { label: 'Monorepo + Electron + React + TypeScript', done: true },
-  { label: 'Paquetes core / audio / exporters / sync', done: true },
-  { label: 'Importar biblioteca y SQLite', done: false, phase: 'Fase 1' },
-  { label: 'Análisis de BPM, key y energía', done: false, phase: 'Fase 2' },
-  { label: 'Playlists y búsqueda', done: false, phase: 'Fase 3' },
-  { label: 'Exportar a Rekordbox / Traktor / USB', done: false, phase: 'Fase 4' },
-  { label: 'Sync en tiempo real con Firebase', done: false, phase: 'Fase 5' }
-]
+  const items = [
+    {
+      label: 'Tracks',
+      value: stats.tracks.toLocaleString('es-MX'),
+      hint: stats.tracks === 0 ? 'sin importar todavía' : 'en la biblioteca'
+    },
+    {
+      label: 'Playlists',
+      value: stats.playlists.toLocaleString('es-MX'),
+      hint: stats.playlists === 0 ? 'crea la primera' : 'listas guardadas'
+    },
+    {
+      label: 'Analizadas',
+      value: `${analyzedPercent}%`,
+      hint: `${stats.analyzed.toLocaleString('es-MX')} con BPM y key`
+    },
+    {
+      label: 'Duplicados',
+      value: '—',
+      hint: 'checker pendiente'
+    }
+  ]
 
-type RoadmapState = 'done' | 'current' | 'next'
+  return (
+    <section className="stats" aria-label="Resumen de la biblioteca">
+      {items.map((item) => (
+        <article className="stat" key={item.label}>
+          <span className="stat-label">{item.label}</span>
+          <strong className="stat-value">{item.value}</strong>
+          <span className="stat-hint">{item.hint}</span>
+        </article>
+      ))}
+    </section>
+  )
+}
 
-const ROADMAP: Array<{ phase: string; title: string; state: RoadmapState }> = [
-  { phase: 'Fase 0', title: 'Fundación y diseño', state: 'done' },
-  { phase: 'Fase 1', title: 'Biblioteca, SQLite y metadatos', state: 'current' },
-  { phase: 'Fase 2', title: 'Análisis, waveform y cue points', state: 'next' },
-  { phase: 'Fase 3', title: 'Playlists, smart playlists y búsqueda', state: 'next' },
-  { phase: 'Fase 4', title: 'Exportación a software de DJ', state: 'next' },
-  { phase: 'Fase 5', title: 'Firebase: cuentas y sync en tiempo real', state: 'next' }
-]
+function TrackArt({ track }: { track: Track }): ReactNode {
+  const [failed, setFailed] = useState(false)
+  const url = track.artworkPath
+    ? `setforge-media://artwork/${encodeURIComponent(track.artworkPath)}`
+    : null
 
-function LibraryView(): ReactNode {
-  const doneCount = CHECKLIST.filter((item) => item.done).length
+  if (url && !failed) {
+    return (
+      <img
+        className="track-art"
+        src={url}
+        alt=""
+        loading="lazy"
+        onError={() => setFailed(true)}
+      />
+    )
+  }
 
+  return (
+    <span className="track-art track-art-fallback">
+      <Icon name="track" size={16} />
+    </span>
+  )
+}
+
+function TrackTable({
+  tracks,
+  total,
+  loading,
+  onReveal,
+  onLoadMore
+}: {
+  tracks: Track[]
+  total: number
+  loading: boolean
+  onReveal: (id: string) => void
+  onLoadMore: () => void
+}): ReactNode {
+  return (
+    <section className="card library-card">
+      <header className="library-header">
+        <div>
+          <h3>Tracks</h3>
+          <p>
+            {total.toLocaleString('es-MX')} {total === 1 ? 'track' : 'tracks'} en tu
+            biblioteca · doble clic para mostrar en la carpeta
+          </p>
+        </div>
+        <span className="counter">{tracks.length.toLocaleString('es-MX')} visibles</span>
+      </header>
+
+      <div className="table-wrap">
+        <table className="track-table">
+          <thead>
+            <tr>
+              <th className="col-art" aria-label="Carátula" />
+              <th>Título</th>
+              <th>Artista</th>
+              <th className="col-album">Álbum</th>
+              <th className="col-bpm">BPM</th>
+              <th className="col-key">Key</th>
+              <th className="col-genre">Género</th>
+              <th className="col-duration">Dur.</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tracks.map((track) => (
+              <tr
+                key={track.id}
+                title={track.filePath}
+                onDoubleClick={() => onReveal(track.id)}
+              >
+                <td className="col-art">
+                  <TrackArt track={track} />
+                </td>
+                <td>
+                  <span className="track-title">{track.title}</span>
+                </td>
+                <td className="track-artist">{track.artist}</td>
+                <td className="col-album track-dim">{track.album ?? '—'}</td>
+                <td className="col-bpm">{formatBpm(track.bpm)}</td>
+                <td className="col-key">
+                  <span className="key-pill">{track.musicalKey ?? '—'}</span>
+                </td>
+                <td className="col-genre track-dim">{track.genre ?? '—'}</td>
+                <td className="col-duration track-dim">{formatDuration(track.duration)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {tracks.length < total ? (
+        <div className="load-more">
+          <button className="btn btn-ghost" type="button" onClick={onLoadMore} disabled={loading}>
+            {loading
+              ? 'Cargando…'
+              : `Cargar más (${(total - tracks.length).toLocaleString('es-MX')})`}
+          </button>
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
+function EmptyLibrary({
+  onImport,
+  importing
+}: {
+  onImport: () => void
+  importing: boolean
+}): ReactNode {
   return (
     <>
       <section className="hero">
         <div className="hero-copy">
           <span className="pill">
             <span className="pill-dot" />
-            Fase 0 · Fundación
+            Fase 1 · Biblioteca local
           </span>
           <h2>Tu biblioteca, forjada.</h2>
           <p>
-            Importa, analiza y exporta tu música a cualquier software de DJ. La base ya está en
-            marcha; ahora vamos por los tracks, las playlists y la sincronización.
+            Elige una carpeta y SetForge leerá tags, carátulas y duración. Todo se guarda
+            en SQLite en tu equipo; nada se sube a la nube todavía.
           </p>
           <div className="hero-actions">
-            <button className="btn btn-primary" type="button" disabled>
-              Importar música
-              <span className="soon">Fase 1</span>
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={onImport}
+              disabled={importing}
+            >
+              {importing ? 'Importando…' : 'Elegir carpeta'}
             </button>
-            <button className="btn btn-ghost" type="button" disabled>
-              Conectar Firebase
-              <span className="soon">Fase 5</span>
-            </button>
+            <span className="hero-note">MP3 · FLAC · WAV · AIFF · M4A · OGG · OPUS</span>
           </div>
         </div>
         <div className="hero-visual" aria-hidden="true">
@@ -236,71 +381,81 @@ function LibraryView(): ReactNode {
         </div>
       </section>
 
-      <section className="stats" aria-label="Resumen de la biblioteca">
-        {STATS.map((stat) => (
-          <article className="stat" key={stat.label}>
-            <span className="stat-label">{stat.label}</span>
-            <strong className="stat-value">{stat.value}</strong>
-            <span className="stat-hint">{stat.hint}</span>
-          </article>
-        ))}
-      </section>
-
-      <div className="grid-2">
-        <section className="card">
-          <header className="card-header">
-            <div>
-              <h3>Primeros pasos</h3>
-              <p>Lo que ya está y lo que viene.</p>
-            </div>
-            <span className="counter">
-              {doneCount} / {CHECKLIST.length}
-            </span>
-          </header>
-          <ul className="checklist">
-            {CHECKLIST.map((item) => (
-              <li key={item.label} className={item.done ? 'done' : undefined}>
-                <span className="check">{item.done ? '✓' : ''}</span>
-                <span>{item.label}</span>
-                {!item.done && item.phase ? <span className="phase">{item.phase}</span> : null}
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section className="card">
-          <header className="card-header">
-            <div>
-              <h3>Roadmap</h3>
-              <p>Construcción por fases, sin copiar nada.</p>
-            </div>
-          </header>
-          <ol className="roadmap">
-            {ROADMAP.map((item) => (
-              <li key={item.phase} className={item.state}>
-                <span className="roadmap-dot" />
-                <div>
-                  <span className="roadmap-phase">{item.phase}</span>
-                  <span className="roadmap-title">{item.title}</span>
-                </div>
-              </li>
-            ))}
-          </ol>
-        </section>
-      </div>
-
       <section className="card empty-state">
         <div className="empty-icon">
-          <Icon name="track" size={28} />
+          <Icon name="folder" size={28} />
         </div>
         <h3>Tu biblioteca está vacía</h3>
         <p>
-          En la Fase 1 podrás arrastrar una carpeta y SetForge leerá tags, artwork, duración y
-          guardará todo en SQLite. Después vendrán el análisis y la exportación.
+          Usa el botón “Importar carpeta” y selecciona la carpeta donde guardas tu
+          música. SetForge recorrerá subcarpetas y leerá los metadatos de cada archivo.
         </p>
-        <div className="empty-hint">Arrastra una carpeta de música · próximamente</div>
+        <div className="empty-hint">La importación es local y no modifica tus archivos</div>
       </section>
     </>
+  )
+}
+
+function NoResults({ query }: { query: string }): ReactNode {
+  return (
+    <section className="card empty-state">
+      <div className="empty-icon">
+        <Icon name="search" size={26} />
+      </div>
+      <h3>Sin resultados para “{query}”</h3>
+      <p>Prueba con otro título, artista, álbum o género.</p>
+    </section>
+  )
+}
+
+function ImportProgressCard({ progress }: { progress: ImportProgress }): ReactNode {
+  const percent =
+    progress.total > 0 ? Math.round((progress.processed / progress.total) * 100) : 0
+  const scanning = progress.phase === 'scanning'
+
+  return (
+    <section className="card import-card">
+      <div className="import-head">
+        <div>
+          <strong>
+            {scanning
+              ? 'Buscando archivos de audio…'
+              : `Importando ${progress.processed.toLocaleString('es-MX')} / ${progress.total.toLocaleString('es-MX')}`}
+          </strong>
+          <span>{progress.currentFile ?? 'Preparando la biblioteca'}</span>
+        </div>
+        <span className="counter">{scanning ? '—' : `${percent}%`}</span>
+      </div>
+      <div className="progress-track">
+        <span
+          className={scanning ? 'indeterminate' : undefined}
+          style={{ width: scanning ? undefined : `${percent}%` }}
+        />
+      </div>
+    </section>
+  )
+}
+
+function Toast({
+  toast,
+  onClose
+}: {
+  toast: ToastMessage
+  onClose: () => void
+}): ReactNode {
+  useEffect(() => {
+    const timer = window.setTimeout(onClose, 6000)
+    return () => window.clearTimeout(timer)
+  }, [onClose])
+
+  return (
+    <div className={`toast toast-${toast.kind}`} role="status">
+      <span className="toast-dot" />
+      <span>{toast.message}</span>
+      <button type="button" onClick={onClose} aria-label="Cerrar aviso">
+        ×
+      </button>
+    </div>
   )
 }
 
@@ -324,10 +479,62 @@ function Placeholder({ item }: { item: NavItem }): ReactNode {
 export default function App(): ReactNode {
   const [active, setActive] = useState<NavId>('library')
   const [query, setQuery] = useState('')
+  const [tracks, setTracks] = useState<Track[]>([])
+  const [total, setTotal] = useState(0)
+  const [stats, setStats] = useState<LibraryStats>(() => emptyLibraryStats())
+  const [loading, setLoading] = useState(true)
+  const [importing, setImporting] = useState(false)
+  const [progress, setProgress] = useState<ImportProgress | null>(null)
+  const [toast, setToast] = useState<ToastMessage | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
 
   const current = NAV_ITEMS.find((item) => item.id === active) ?? NAV_ITEMS[0]
   const versions = window.api?.versions
+
+  const loadStats = useCallback(async (): Promise<void> => {
+    try {
+      setStats(await window.api.library.getStats())
+    } catch {
+      // Keep the previous stats if the database is not ready yet.
+    }
+  }, [])
+
+  const loadTracks = useCallback(
+    async (term: string, offset = 0, append = false): Promise<void> => {
+      setLoading(true)
+      try {
+        const page = await window.api.library.getTracks(term, PAGE_SIZE, offset)
+        setTracks((previous) => (append ? [...previous, ...page.tracks] : page.tracks))
+        setTotal(page.total)
+      } catch (error) {
+        setToast({
+          id: Date.now(),
+          kind: 'error',
+          message: error instanceof Error ? error.message : 'No se pudo cargar la biblioteca.'
+        })
+      } finally {
+        setLoading(false)
+      }
+    },
+    []
+  )
+
+  const closeToast = useCallback(() => setToast(null), [])
+
+  useEffect(() => {
+    void loadStats()
+  }, [loadStats])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadTracks(query, 0, false)
+    }, 220)
+    return () => window.clearTimeout(timer)
+  }, [query, loadTracks])
+
+  useEffect(() => {
+    return window.api.library.onImportProgress((next) => setProgress(next))
+  }, [])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -339,6 +546,54 @@ export default function App(): ReactNode {
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const handleImport = useCallback(async (): Promise<void> => {
+    if (importing) return
+
+    const folder = await window.api.library.pickFolder()
+    if (!folder) return
+
+    setImporting(true)
+    setProgress({ phase: 'scanning', processed: 0, total: 0 })
+
+    try {
+      const summary = await window.api.library.importFolder(folder)
+      const parts = [
+        `${summary.imported.toLocaleString('es-MX')} nuevos`,
+        `${summary.updated.toLocaleString('es-MX')} actualizados`
+      ]
+      if (summary.failed > 0) parts.push(`${summary.failed.toLocaleString('es-MX')} con error`)
+
+      setToast({
+        id: Date.now(),
+        kind: summary.failed > 0 ? 'error' : 'success',
+        message: `${parts.join(' · ')} (${summary.total.toLocaleString('es-MX')} archivos)`
+      })
+
+      await Promise.all([loadStats(), loadTracks(query, 0, false)])
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo importar la carpeta.'
+      })
+    } finally {
+      setImporting(false)
+      setProgress(null)
+    }
+  }, [importing, loadStats, loadTracks, query])
+
+  const handleLoadMore = useCallback((): void => {
+    void loadTracks(query, tracks.length, true)
+  }, [loadTracks, query, tracks.length])
+
+  const handleReveal = useCallback(async (id: string): Promise<void> => {
+    try {
+      await window.api.library.revealTrack(id)
+    } catch {
+      // Ignore reveal errors; the file may have been moved.
+    }
   }, [])
 
   return (
@@ -372,7 +627,7 @@ export default function App(): ReactNode {
           <span className="status-dot" />
           <div>
             <strong>Modo local</strong>
-            <p>La nube llega en la Fase 5. Nada se sube todavía.</p>
+            <p>SQLite en tu equipo. La nube llega en la Fase 5.</p>
           </div>
         </div>
       </aside>
@@ -390,7 +645,7 @@ export default function App(): ReactNode {
                 ref={searchRef}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Buscar tracks, artistas, playlists…"
+                placeholder="Buscar título, artista, álbum…"
                 aria-label="Buscar"
               />
               <kbd>Ctrl K</kbd>
@@ -399,17 +654,47 @@ export default function App(): ReactNode {
               <span className="status-dot" />
               Local
             </span>
-            <button className="btn btn-ghost" type="button" disabled>
-              Importar
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => void handleImport()}
+              disabled={importing}
+            >
+              {importing ? 'Importando…' : 'Importar carpeta'}
             </button>
-            <button className="btn btn-primary" type="button" disabled>
+            <button className="btn btn-ghost" type="button" disabled>
               Nueva playlist
             </button>
           </div>
         </header>
 
         <main className="main">
-          {active === 'library' ? <LibraryView /> : <Placeholder item={current} />}
+          {active === 'library' ? (
+            <>
+              <StatsGrid stats={stats} />
+              {progress ? <ImportProgressCard progress={progress} /> : null}
+              {loading && tracks.length === 0 && stats.tracks === 0 ? (
+                <section className="card loading-card">
+                  <span className="spinner" />
+                  Cargando biblioteca…
+                </section>
+              ) : stats.tracks === 0 && tracks.length === 0 && !query ? (
+                <EmptyLibrary onImport={() => void handleImport()} importing={importing} />
+              ) : tracks.length === 0 ? (
+                <NoResults query={query} />
+              ) : (
+                <TrackTable
+                  tracks={tracks}
+                  total={total}
+                  loading={loading}
+                  onReveal={(id) => void handleReveal(id)}
+                  onLoadMore={handleLoadMore}
+                />
+              )}
+            </>
+          ) : (
+            <Placeholder item={current} />
+          )}
         </main>
 
         <footer className="statusbar">
@@ -417,9 +702,11 @@ export default function App(): ReactNode {
             {APP_NAME} v{APP_VERSION} · Electron {versions?.electron ?? 'dev'} · Chromium{' '}
             {versions?.chrome ?? 'dev'}
           </span>
-          <span>Fase 0 · base lista · SQLite pendiente</span>
+          <span>{stats.tracks.toLocaleString('es-MX')} tracks · SQLite local</span>
         </footer>
       </div>
+
+      {toast ? <Toast toast={toast} onClose={closeToast} /> : null}
     </div>
   )
 }

@@ -6,7 +6,7 @@ const coreSrc = resolve(__dirname, '../../packages/core/src')
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@setforge/core'] })],
+    plugins: [externalizeDepsPlugin({ exclude: ['@setforge/core', 'music-metadata'] })],
     resolve: {
       alias: {
         '@setforge/core': coreSrc

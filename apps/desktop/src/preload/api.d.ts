@@ -1,14 +1,5 @@
 import type { ElectronAPI } from '@electron-toolkit/preload'
-
-export interface SetForgeApi {
-  versions: {
-    electron: string
-    chrome: string
-    node: string
-    v8: string
-  }
-  platform: NodeJS.Platform
-}
+import type { SetForgeApi } from '../shared/ipc'
 
 declare global {
   interface Window {

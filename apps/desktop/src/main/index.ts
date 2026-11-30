@@ -1,7 +1,22 @@
-import { app, BrowserWindow, Menu, shell } from 'electron'
+import { app, BrowserWindow, Menu, protocol, shell } from 'electron'
 import { join } from 'node:path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import { APP_ID, APP_NAME } from '@setforge/core'
+import { closeDb, getDb } from './db'
+import { registerIpcHandlers } from './ipc'
+import { registerMediaProtocol } from './media'
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'setforge-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true
+    }
+  }
+])
 
 app.setName(APP_NAME)
 
@@ -44,6 +59,10 @@ function createWindow(): BrowserWindow {
 app.whenReady().then(() => {
   electronApp.setAppUserModelId(APP_ID)
 
+  getDb()
+  registerMediaProtocol()
+  registerIpcHandlers()
+
   if (process.platform !== 'darwin') {
     Menu.setApplicationMenu(null)
   }
@@ -57,6 +76,10 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+app.on('before-quit', () => {
+  closeDb()
 })
 
 app.on('window-all-closed', () => {

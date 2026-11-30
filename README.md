@@ -8,7 +8,22 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** Phase 0 — project foundation (Electron + React + TypeScript).
+**Status:** Phase 1 — local library, import and metadata.
+
+## What works today
+
+- Recursive import of a music folder (MP3, FLAC, WAV, AIFF, M4A, OGG, OPUS).
+- Reads title, artist, album, genre, year, track number, duration, BPM, key and
+  embedded artwork with `music-metadata`.
+- Local SQLite library with search, pagination and duplicate-safe re-imports.
+- Artwork served through a restricted `setforge-media://` protocol.
+- Double-click a track to reveal it in the file manager.
+
+Library data lives in the Electron user-data folder:
+
+- Linux: `~/.config/SetForge/setforge.db`
+- macOS: `~/Library/Application Support/SetForge/setforge.db`
+- Windows: `%APPDATA%\SetForge\setforge.db`
 
 ## Requirements
 
@@ -40,7 +55,7 @@ packages/
 ## Roadmap
 
 - [x] Phase 0 — monorepo, Electron shell, design foundation
-- [ ] Phase 1 — library import, SQLite, metadata and artwork
+- [x] Phase 1 — library import, SQLite, metadata and artwork
 - [ ] Phase 2 — BPM/key/energy analysis, waveform and cue points
 - [ ] Phase 3 — playlists, smart playlists, search and duplicates
 - [ ] Phase 4 — export to M3U, Rekordbox XML and Traktor NML
