@@ -40,6 +40,16 @@ export interface Track {
   fileSize?: number
   fileHash?: string
   artworkPath?: string
+  /** Camelot notation (e.g. 8A) when known or detected. */
+  camelotKey?: string
+  /** Peak waveform buckets (0..255) produced by the analysis worker. */
+  waveform?: number[]
+  /** Position of the first beat in seconds. */
+  beatOffset?: number
+  /** ISO date of the last completed analysis, null when never analyzed. */
+  analyzedAt?: ISODateString
+  bpmConfidence?: number
+  keyConfidence?: number
   addedAt: ISODateString
   updatedAt: ISODateString
 }
@@ -127,6 +137,61 @@ export const CAMELOT_WHEEL: Readonly<Record<string, string>> = {
   '11B': 'A',
   '12A': 'C#m',
   '12B': 'E'
+}
+
+const CAMELOT_BY_KEY: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(CAMELOT_WHEEL).map(([code, key]) => [key, code])
+)
+
+const MAJOR_ENHARMONIC: Readonly<Record<string, string>> = {
+  'C#': 'Db',
+  Db: 'Db',
+  'D#': 'Eb',
+  Eb: 'Eb',
+  'G#': 'Ab',
+  Ab: 'Ab',
+  'A#': 'Bb',
+  Bb: 'Bb'
+}
+
+const MINOR_ENHARMONIC: Readonly<Record<string, string>> = {
+  'C#': 'C#m',
+  Db: 'C#m',
+  'D#': 'Ebm',
+  Eb: 'Ebm',
+  'G#': 'Abm',
+  Ab: 'Abm',
+  'A#': 'Bbm',
+  Bb: 'Bbm'
+}
+
+/**
+ * Convert common key spellings ("Am", "A minor", "8A", "G#m") to Camelot.
+ * Returns null when the key cannot be understood.
+ */
+export function camelotForKey(key?: string | null): string | null {
+  const value = key?.trim()
+  if (!value) return null
+
+  if (/^\d{1,2}[ab]$/i.test(value)) return value.toUpperCase()
+
+  const match = value.toLowerCase().match(/^([a-g])([#b]?)(.*)$/)
+  if (!match) return null
+
+  const root = `${match[1]?.toUpperCase() ?? ''}${match[2] ?? ''}`
+  const rest = match[3] ?? ''
+  const minor = /m(?!aj)/.test(rest)
+
+  const canonical = minor
+    ? (MINOR_ENHARMONIC[root] ?? `${root}m`)
+    : (MAJOR_ENHARMONIC[root] ?? root)
+
+  return CAMELOT_BY_KEY[canonical] ?? null
+}
+
+export function formatEnergy(energy?: number | null): string {
+  if (energy == null || !Number.isFinite(energy)) return '—'
+  return (Math.round(energy * 10) / 10).toFixed(1)
 }
 
 export function formatDuration(totalSeconds: number): string {

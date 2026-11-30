@@ -3,6 +3,9 @@ productName: SetForge
 directories:
   output: release
   buildResources: build
+asarUnpack:
+  - "**/node_modules/ffmpeg-static/**"
+  - out/main/analysisWorker.js
 linux:
   target:
     - AppImage

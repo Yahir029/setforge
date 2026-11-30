@@ -1,7 +1,18 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
-import type { ImportProgress, LibraryApi, SetForgeApi } from '../shared/ipc'
+import type {
+  AnalysisProgress,
+  ImportProgress,
+  LibraryApi,
+  SetForgeApi
+} from '../shared/ipc'
+
+function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
+  const handler = (_event: IpcRendererEvent, payload: T): void => listener(payload)
+  ipcRenderer.on(channel, handler)
+  return () => ipcRenderer.removeListener(channel, handler)
+}
 
 const library: LibraryApi = {
   pickFolder: () => ipcRenderer.invoke('library:pick-folder'),
@@ -10,13 +21,17 @@ const library: LibraryApi = {
     ipcRenderer.invoke('library:get-tracks', query, limit, offset),
   getStats: () => ipcRenderer.invoke('library:get-stats'),
   revealTrack: (id) => ipcRenderer.invoke('library:reveal-track', id),
-  onImportProgress: (listener) => {
-    const handler = (_event: IpcRendererEvent, progress: ImportProgress): void => {
-      listener(progress)
-    }
-    ipcRenderer.on('library:import-progress', handler)
-    return () => ipcRenderer.removeListener('library:import-progress', handler)
-  }
+  getTrackDetail: (id) => ipcRenderer.invoke('library:get-track-detail', id),
+  analyzeTracks: (ids = null, force = false) =>
+    ipcRenderer.invoke('library:analyze-tracks', ids, force),
+  addCuePoint: (trackId, position, label, color) =>
+    ipcRenderer.invoke('library:add-cue', trackId, position, label, color),
+  updateCuePoint: (id, patch) => ipcRenderer.invoke('library:update-cue', id, patch),
+  deleteCuePoint: (id) => ipcRenderer.invoke('library:delete-cue', id),
+  onImportProgress: (listener) =>
+    subscribe<ImportProgress>('library:import-progress', listener),
+  onAnalysisProgress: (listener) =>
+    subscribe<AnalysisProgress>('library:analysis-progress', listener)
 }
 
 const api: SetForgeApi = {

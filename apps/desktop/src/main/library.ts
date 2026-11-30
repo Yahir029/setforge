@@ -5,6 +5,7 @@ import { readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, extname, join, resolve } from 'node:path'
 import { app } from 'electron'
 import { parseFile } from 'music-metadata'
+import { camelotForKey } from '@setforge/core'
 import type { Track } from '@setforge/core'
 import type { ImportProgress, ImportSummary } from '../shared/ipc'
 import { hasTrack, upsertTrack } from './db'
@@ -111,6 +112,7 @@ async function importFile(filePath: string): Promise<boolean> {
   const now = new Date().toISOString()
 
   const genre = common.genres?.map((value) => value.trim()).filter(Boolean).join(', ')
+  const musicalKey = cleanText(common.key)
   const firstRating = common.rating?.[0]
   const comment = common.comments
     ?.map((value) => value.text?.trim())
@@ -129,7 +131,8 @@ async function importFile(filePath: string): Promise<boolean> {
     trackNumber: common.trackNumber ?? undefined,
     duration: metadata.format.duration ?? 0,
     bpm: common.bpm ?? undefined,
-    musicalKey: cleanText(common.key),
+    musicalKey,
+    camelotKey: camelotForKey(musicalKey) ?? undefined,
     energy: undefined,
     rating: firstRating?.rating != null ? Math.round(firstRating.rating * 5) : undefined,
     comment: cleanText(comment),

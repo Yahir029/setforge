@@ -5,10 +5,12 @@ import {
   APP_VERSION,
   emptyLibraryStats,
   formatBpm,
-  formatDuration
+  formatDuration,
+  formatEnergy
 } from '@setforge/core'
 import type { LibraryStats, Track } from '@setforge/core'
-import type { ImportProgress } from '../../shared/ipc'
+import type { AnalysisProgress, ImportProgress } from '../../shared/ipc'
+import TrackDetail from './TrackDetail'
 
 type IconName =
   | 'library'
@@ -258,12 +260,16 @@ function TrackTable({
   tracks,
   total,
   loading,
+  selectedId,
+  onSelect,
   onReveal,
   onLoadMore
 }: {
   tracks: Track[]
   total: number
   loading: boolean
+  selectedId: string | null
+  onSelect: (id: string) => void
   onReveal: (id: string) => void
   onLoadMore: () => void
 }): ReactNode {
@@ -274,7 +280,7 @@ function TrackTable({
           <h3>Tracks</h3>
           <p>
             {total.toLocaleString('es-MX')} {total === 1 ? 'track' : 'tracks'} en tu
-            biblioteca · doble clic para mostrar en la carpeta
+            biblioteca · clic para detalles · doble clic para mostrar en la carpeta
           </p>
         </div>
         <span className="counter">{tracks.length.toLocaleString('es-MX')} visibles</span>
@@ -290,6 +296,7 @@ function TrackTable({
               <th className="col-album">Álbum</th>
               <th className="col-bpm">BPM</th>
               <th className="col-key">Key</th>
+              <th className="col-energy">Energía</th>
               <th className="col-genre">Género</th>
               <th className="col-duration">Dur.</th>
             </tr>
@@ -298,7 +305,9 @@ function TrackTable({
             {tracks.map((track) => (
               <tr
                 key={track.id}
+                className={selectedId === track.id ? 'selected' : undefined}
                 title={track.filePath}
+                onClick={() => onSelect(track.id)}
                 onDoubleClick={() => onReveal(track.id)}
               >
                 <td className="col-art">
@@ -311,7 +320,25 @@ function TrackTable({
                 <td className="col-album track-dim">{track.album ?? '—'}</td>
                 <td className="col-bpm">{formatBpm(track.bpm)}</td>
                 <td className="col-key">
-                  <span className="key-pill">{track.musicalKey ?? '—'}</span>
+                  <span className="key-pill" title={track.musicalKey ?? undefined}>
+                    {track.camelotKey ?? track.musicalKey ?? '—'}
+                  </span>
+                </td>
+                <td className="col-energy">
+                  {track.energy != null ? (
+                    <span className="energy" title={`Energía ${formatEnergy(track.energy)}/10`}>
+                      <span className="energy-bar">
+                        <span
+                          style={{
+                            width: `${Math.min(100, Math.max(0, (track.energy / 10) * 100))}%`
+                          }}
+                        />
+                      </span>
+                      <em>{formatEnergy(track.energy)}</em>
+                    </span>
+                  ) : (
+                    <span className="track-dim">—</span>
+                  )}
                 </td>
                 <td className="col-genre track-dim">{track.genre ?? '—'}</td>
                 <td className="col-duration track-dim">{formatDuration(track.duration)}</td>
@@ -436,6 +463,36 @@ function ImportProgressCard({ progress }: { progress: ImportProgress }): ReactNo
   )
 }
 
+function AnalysisProgressCard({ progress }: { progress: AnalysisProgress }): ReactNode {
+  const starting = progress.phase === 'starting'
+  const percent =
+    progress.total > 0 ? Math.round((progress.index / progress.total) * 100) : 0
+
+  return (
+    <section className="card import-card">
+      <div className="import-head">
+        <div>
+          <strong>
+            {starting
+              ? 'Preparando el análisis…'
+              : progress.phase === 'done'
+                ? 'Análisis completado'
+                : `Analizando ${progress.index.toLocaleString('es-MX')} / ${progress.total.toLocaleString('es-MX')}`}
+          </strong>
+          <span>{progress.title ?? 'BPM, tonalidad, energía y waveform'}</span>
+        </div>
+        <span className="counter">{starting ? '—' : `${percent}%`}</span>
+      </div>
+      <div className="progress-track">
+        <span
+          className={starting ? 'indeterminate' : undefined}
+          style={{ width: starting ? undefined : `${percent}%` }}
+        />
+      </div>
+    </section>
+  )
+}
+
 function Toast({
   toast,
   onClose
@@ -485,6 +542,10 @@ export default function App(): ReactNode {
   const [loading, setLoading] = useState(true)
   const [importing, setImporting] = useState(false)
   const [progress, setProgress] = useState<ImportProgress | null>(null)
+  const [analyzing, setAnalyzing] = useState(false)
+  const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null)
+  const [analysisVersion, setAnalysisVersion] = useState(0)
+  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null)
   const [toast, setToast] = useState<ToastMessage | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -521,6 +582,10 @@ export default function App(): ReactNode {
 
   const closeToast = useCallback(() => setToast(null), [])
 
+  const showError = useCallback((message: string): void => {
+    setToast({ id: Date.now(), kind: 'error', message })
+  }, [])
+
   useEffect(() => {
     void loadStats()
   }, [loadStats])
@@ -537,6 +602,12 @@ export default function App(): ReactNode {
   }, [])
 
   useEffect(() => {
+    return window.api.library.onAnalysisProgress((next) => {
+      setAnalysisProgress(next.phase === 'done' ? null : next)
+    })
+  }, [])
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
@@ -547,6 +618,17 @@ export default function App(): ReactNode {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
+
+  useEffect(() => {
+    if (!selectedTrackId) return
+
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setSelectedTrackId(null)
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selectedTrackId])
 
   const handleImport = useCallback(async (): Promise<void> => {
     if (importing) return
@@ -596,8 +678,45 @@ export default function App(): ReactNode {
     }
   }, [])
 
+  const handleAnalyze = useCallback(async (): Promise<void> => {
+    if (analyzing) return
+
+    setAnalyzing(true)
+    setAnalysisProgress({ phase: 'starting', index: 0, total: 0 })
+
+    try {
+      const summary = await window.api.library.analyzeTracks(null, false)
+
+      if (summary.total === 0) {
+        setToast({ id: Date.now(), kind: 'success', message: 'Todo está analizado.' })
+      } else {
+        const parts = [`${summary.analyzed.toLocaleString('es-MX')} analizados`]
+        if (summary.failed > 0) {
+          parts.push(`${summary.failed.toLocaleString('es-MX')} con error`)
+        }
+        setToast({
+          id: Date.now(),
+          kind: summary.failed > 0 ? 'error' : 'success',
+          message: parts.join(' · ')
+        })
+        setAnalysisVersion((version) => version + 1)
+        await Promise.all([loadStats(), loadTracks(query, 0, false)])
+      }
+    } catch (error) {
+      showError(error instanceof Error ? error.message : 'No se pudo analizar la biblioteca.')
+    } finally {
+      setAnalyzing(false)
+      setAnalysisProgress(null)
+    }
+  }, [analyzing, loadStats, loadTracks, query, showError])
+
+  const handleTrackChanged = useCallback((): void => {
+    void loadStats()
+    void loadTracks(query, 0, false)
+  }, [loadStats, loadTracks, query])
+
   return (
-    <div className="app">
+    <div className={selectedTrackId ? 'app detail-open' : 'app'}>
       <aside className="sidebar">
         <div className="brand">
           <BrandMark />
@@ -662,6 +781,15 @@ export default function App(): ReactNode {
             >
               {importing ? 'Importando…' : 'Importar carpeta'}
             </button>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              onClick={() => void handleAnalyze()}
+              disabled={analyzing || stats.tracks === 0}
+              title="Analiza BPM, tonalidad, energía y waveform de los tracks pendientes"
+            >
+              {analyzing ? 'Analizando…' : 'Analizar'}
+            </button>
             <button className="btn btn-ghost" type="button" disabled>
               Nueva playlist
             </button>
@@ -673,6 +801,9 @@ export default function App(): ReactNode {
             <>
               <StatsGrid stats={stats} />
               {progress ? <ImportProgressCard progress={progress} /> : null}
+              {analysisProgress ? (
+                <AnalysisProgressCard progress={analysisProgress} />
+              ) : null}
               {loading && tracks.length === 0 && stats.tracks === 0 ? (
                 <section className="card loading-card">
                   <span className="spinner" />
@@ -687,6 +818,8 @@ export default function App(): ReactNode {
                   tracks={tracks}
                   total={total}
                   loading={loading}
+                  selectedId={selectedTrackId}
+                  onSelect={setSelectedTrackId}
                   onReveal={(id) => void handleReveal(id)}
                   onLoadMore={handleLoadMore}
                 />
@@ -705,6 +838,16 @@ export default function App(): ReactNode {
           <span>{stats.tracks.toLocaleString('es-MX')} tracks · SQLite local</span>
         </footer>
       </div>
+
+      {selectedTrackId ? (
+        <TrackDetail
+          trackId={selectedTrackId}
+          refreshKey={analysisVersion}
+          onClose={() => setSelectedTrackId(null)}
+          onChanged={handleTrackChanged}
+          onError={showError}
+        />
+      ) : null}
 
       {toast ? <Toast toast={toast} onClose={closeToast} /> : null}
     </div>

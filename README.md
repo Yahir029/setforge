@@ -8,7 +8,7 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** Phase 1 — local library, import and metadata.
+**Status:** Phase 2 — audio analysis, waveform, playback and cue points.
 
 ## What works today
 
@@ -16,8 +16,29 @@ to your DJ software.
 - Reads title, artist, album, genre, year, track number, duration, BPM, key and
   embedded artwork with `music-metadata`.
 - Local SQLite library with search, pagination and duplicate-safe re-imports.
-- Artwork served through a restricted `setforge-media://` protocol.
+- Artwork and audio served through a restricted `setforge-media://` protocol
+  (with HTTP Range support for seeking).
+- BPM (whole-track beat alignment), Camelot key (Krumhansl-Schmuckler), energy
+  and beat offset, computed by a custom DSP engine in a worker thread.
+- Waveform peaks stored per track and drawn on a canvas with a beat grid.
+- Analyze one track (from the detail drawer) or the whole pending library.
+- Playback of the original file with a seekable waveform and playhead.
+- Hot cue points: create at the playhead, jump to a cue, delete.
 - Double-click a track to reveal it in the file manager.
+
+![Track detail with waveform and cue points](docs/screenshot.png)
+
+### Analysis engine
+
+SetForge ships its own analysis code — no Essentia or external analysis service:
+
+- FFmpeg decodes any supported file to mono 11 025 Hz float PCM.
+- An FFT onset envelope feeds a tempo autocorrelation with harmonic scoring,
+  then a beat-alignment refinement over the whole track.
+- Beat offset is placed with a high-resolution attack envelope.
+- Key detection uses Krumhansl-Schmuckler profiles; the result is also mapped
+  to Camelot (8A, 12B, …) for harmonic mixing.
+- Beatless material reports no BPM instead of inventing one.
 
 Library data lives in the Electron user-data folder:
 
@@ -47,7 +68,7 @@ apps/
   desktop/           Electron main, preload and renderer
 packages/
   core/              Domain model, types and shared helpers
-  audio/             Audio analysis (FFmpeg + Essentia.js)
+  audio/             DSP analysis engine (FFmpeg decode, tempo, key, waveform)
   exporters/         Export adapters (M3U, Rekordbox, Traktor, ...)
   sync/              Local-first sync layer (Firebase adapter)
 ```
@@ -56,7 +77,7 @@ packages/
 
 - [x] Phase 0 — monorepo, Electron shell, design foundation
 - [x] Phase 1 — library import, SQLite, metadata and artwork
-- [ ] Phase 2 — BPM/key/energy analysis, waveform and cue points
+- [x] Phase 2 — BPM/key/energy analysis, waveform, playback and cue points
 - [ ] Phase 3 — playlists, smart playlists, search and duplicates
 - [ ] Phase 4 — export to M3U, Rekordbox XML and Traktor NML
 - [ ] Phase 5 — Firebase auth and real-time sync
