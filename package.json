@@ -1,0 +1,22 @@
+{
+  "name": "setforge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SetForge — Sync, analyze and export your DJ library.",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @setforge/desktop",
+    "build": "npm run build -w @setforge/desktop",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "package": "npm run package -w @setforge/desktop"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

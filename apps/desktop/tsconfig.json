@@ -1,0 +1,23 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@renderer/*": ["src/renderer/src/*"],
+      "@setforge/core": ["../../packages/core/src"],
+      "@setforge/audio": ["../../packages/audio/src"],
+      "@setforge/exporters": ["../../packages/exporters/src"],
+      "@setforge/sync": ["../../packages/sync/src"]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "src/**/*.d.ts",
+    "electron.vite.config.ts",
+    "../../packages/*/src/**/*.ts"
+  ]
+}
