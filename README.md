@@ -6,6 +6,8 @@ SetForge is a cross-platform DJ library manager: import and organize your
 tracks, analyze BPM/key/energy, build playlists, sync across devices and export
 to your DJ software.
 
+![SetForge desktop](docs/screenshot.png)
+
 **Status:** Phase 0 — project foundation (Electron + React + TypeScript).
 
 ## Requirements

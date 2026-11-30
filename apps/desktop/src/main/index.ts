@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import { APP_ID, APP_NAME } from '@setforge/core'
 
+app.setName(APP_NAME)
+
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
     width: 1440,
@@ -41,7 +43,6 @@ function createWindow(): BrowserWindow {
 
 app.whenReady().then(() => {
   electronApp.setAppUserModelId(APP_ID)
-  app.setName(APP_NAME)
 
   if (process.platform !== 'darwin') {
     Menu.setApplicationMenu(null)
