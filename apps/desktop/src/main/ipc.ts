@@ -3,8 +3,16 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type { CueKind } from '@setforge/core'
-import type { CuePatch, LibraryPage, TrackDetail } from '../shared/ipc'
+import type {
+  CloudStatus,
+  CuePatch,
+  LibraryPage,
+  TrackDetail,
+  CloudSyncResult
+} from '../shared/ipc'
+import type { SyncChange } from '@setforge/sync'
 import { analyzeTracks } from './analysis'
+import { cloudSync } from './cloud'
 import {
   addCuePoint,
   addLibraryRoot,
@@ -347,4 +355,46 @@ export function registerIpcHandlers(): void {
       return getPlaylists()
     }
   )
+
+  ipcMain.handle('cloud:status', async (): Promise<CloudStatus> => cloudSync.status())
+
+  ipcMain.handle('cloud:sync', async (): Promise<CloudSyncResult> => cloudSync.syncNow())
+
+  ipcMain.handle('cloud:push', async (): Promise<number> => cloudSync.pushPending())
+
+  ipcMain.handle('cloud:pull', async (): Promise<SyncChange[]> => cloudSync.pull())
+
+  ipcMain.handle(
+    'cloud:sign-in',
+    async (_event, email: unknown, password: unknown) => {
+      if (typeof email !== 'string' || typeof password !== 'string') {
+        throw new Error('Credenciales inválidas.')
+      }
+      const { userId } = await cloudSync.signIn(email, password)
+      return { userId }
+    }
+  )
+
+  ipcMain.handle('cloud:sign-out', async (): Promise<void> => {
+    await cloudSync.signOut()
+  })
+
+  ipcMain.handle('cloud:start', async (_event, config: unknown) => {
+    if (typeof config !== 'object' || config === null) {
+      throw new Error('Configuración de nube inválida.')
+    }
+    const cloudConfig = config as {
+      apiKey?: string
+      authDomain?: string
+      projectId?: string
+      appId?: string
+    }
+    await cloudSync.start({
+      apiKey: cloudConfig.apiKey ?? '',
+      authDomain: cloudConfig.authDomain ?? '',
+      projectId: cloudConfig.projectId ?? '',
+      appId: cloudConfig.appId ?? ''
+    })
+    return cloudSync.status()
+  })
 }

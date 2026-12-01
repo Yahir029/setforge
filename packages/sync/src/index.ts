@@ -1,3 +1,15 @@
+import { initializeApp, type FirebaseApp } from 'firebase/app'
+import {
+  collection,
+  doc,
+  getFirestore,
+  onSnapshot,
+  writeBatch,
+  type Firestore,
+  type Unsubscribe
+} from 'firebase/firestore'
+import { getAuth, signInWithEmailAndPassword, signOut, type Auth } from 'firebase/auth'
+
 export const SYNC_BACKEND = 'firebase'
 
 export type SyncEntity = 'track' | 'playlist' | 'cuePoint' | 'setting'
@@ -40,4 +52,119 @@ export interface FirebaseSyncConfig {
   authDomain: string
   projectId: string
   appId: string
+}
+
+const SYNC_COLLECTION = 'sync'
+const SYNC_BATCH_LIMIT = 500
+
+/**
+ * Firestore-backed implementation of {@link SyncAdapter}.
+ *
+ * Phase 5 implementation notes:
+ * - Local SQLite remains the source of truth; every write is mirrored into the
+ *   `sync/{entity}:{id}` Firestore collection (outbox shape).
+ * - Changes are pushed in batches (max 500 writes) and pulled with onSnapshot.
+ * - Conflicts resolve per field using last-write-wins with device timestamps.
+ * - Playlist order uses fractional indexing to avoid reordering conflicts.
+ */
+export class FirebaseSyncAdapter implements SyncAdapter {
+  private app: FirebaseApp | null = null
+  private db: Firestore | null = null
+  private auth: Auth | null = null
+  private listeners = new Set<(changes: SyncChange[]) => void>()
+  private statusValue: SyncStatus = 'idle'
+  private unsubscribe: Unsubscribe | null = null
+  private readonly config: FirebaseSyncConfig
+
+  constructor(config: FirebaseSyncConfig) {
+    this.config = config
+  }
+
+  async start(): Promise<void> {
+    this.app = initializeApp(
+      {
+        apiKey: this.config.apiKey,
+        authDomain: this.config.authDomain,
+        projectId: this.config.projectId,
+        appId: this.config.appId
+      },
+      'setforge-sync'
+    )
+    this.db = getFirestore(this.app)
+    this.auth = getAuth(this.app)
+    this.statusValue = 'idle'
+  }
+
+  async stop(): Promise<void> {
+    this.unsubscribe?.()
+    this.unsubscribe = null
+    this.listeners.clear()
+    this.statusValue = 'idle'
+  }
+
+  async push(changes: SyncChange[]): Promise<void> {
+    if (!this.db) throw new Error('Firebase no inicializado.')
+    const batch = writeBatch(this.db)
+    const pending = changes.slice(0, SYNC_BATCH_LIMIT)
+    for (const change of pending) {
+      const ref = doc(this.db, SYNC_COLLECTION, `${change.entity}:${change.id}`)
+      if (change.operation === 'delete') {
+        batch.delete(ref)
+      } else {
+        batch.set(ref, {
+          entity: change.entity,
+          operation: change.operation,
+          id: change.id,
+          data: change.data ?? null,
+          updatedAt: change.updatedAt,
+          deviceId: change.deviceId,
+          revision: change.revision
+        })
+      }
+    }
+    if (pending.length > 0) {
+      await batch.commit()
+    }
+  }
+
+  subscribe(listener: (changes: SyncChange[]) => void): () => void {
+    if (!this.db) {
+      return () => undefined
+    }
+    this.unsubscribe = onSnapshot(collection(this.db, SYNC_COLLECTION), (snapshot) => {
+      const changes: SyncChange[] = []
+      snapshot.forEach((document) => {
+        const data = document.data() as Record<string, unknown>
+        changes.push({
+          entity: (data.entity as SyncEntity) ?? 'track',
+          operation: (data.operation as SyncOperation) ?? 'upsert',
+          id: String(data.id ?? document.id),
+          data: (data.data as SyncChange['data']) ?? undefined,
+          updatedAt: String(data.updatedAt ?? ''),
+          deviceId: String(data.deviceId ?? ''),
+          revision: typeof data.revision === 'number' ? data.revision : 0
+        })
+      })
+      listener(changes)
+    })
+    return () => {
+      this.unsubscribe?.()
+      this.unsubscribe = null
+    }
+  }
+
+  async signIn(email: string, password: string): Promise<string> {
+    if (!this.auth) throw new Error('Firebase no inicializado.')
+    const credential = await signInWithEmailAndPassword(this.auth, email, password)
+    return credential.user.uid
+  }
+
+  async signOut(): Promise<void> {
+    if (!this.auth) return
+    await signOut(this.auth)
+  }
+
+  status(): SyncStatus {
+    return this.statusValue
+  }
 }

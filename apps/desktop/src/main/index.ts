@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, protocol, shell } from 'electron'
 import { join } from 'node:path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import { APP_ID, APP_NAME } from '@setforge/core'
+import { cloudSync } from './cloud'
 import { closeDb, getDb } from './db'
 import { registerIpcHandlers } from './ipc'
 import { registerMediaProtocol } from './media'
@@ -62,6 +63,17 @@ app.whenReady().then(() => {
   getDb()
   registerMediaProtocol()
   registerIpcHandlers()
+
+  void cloudSync
+    .start({
+      apiKey: process.env['FIREBASE_API_KEY'] ?? '',
+      authDomain: process.env['FIREBASE_AUTH_DOMAIN'] ?? '',
+      projectId: process.env['FIREBASE_PROJECT_ID'] ?? '',
+      appId: process.env['FIREBASE_APP_ID'] ?? ''
+    })
+    .catch(() => {
+      // Cloud sync starts lazily; local-first behavior must not block the app.
+    })
 
   if (process.platform !== 'darwin') {
     Menu.setApplicationMenu(null)

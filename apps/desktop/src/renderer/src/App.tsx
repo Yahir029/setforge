@@ -9,7 +9,14 @@ import {
   formatEnergy
 } from '@setforge/core'
 import type { LibraryStats, PlaylistFolderSummary, PlaylistSummary, Track } from '@setforge/core'
-import type { AnalysisProgress, ImportProgress, LibraryFolder } from '../../shared/ipc'
+import type {
+  AnalysisProgress,
+  CloudStatus,
+  CloudSyncProgress,
+  CloudSyncResult,
+  ImportProgress,
+  LibraryFolder
+} from '../../shared/ipc'
 import ExportPage from './ExportPage'
 import ImportPage from './ImportPage'
 import CollectionSidebar from './CollectionSidebar'
@@ -649,6 +656,9 @@ export default function App(): ReactNode {
   const [activeFolder, setActiveFolder] = useState<{ path: string; name: string } | null>(null)
 
   const [toast, setToast] = useState<ToastMessage | null>(null)
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null)
+  const [cloudSyncResult, setCloudSyncResult] = useState<CloudSyncResult | null>(null)
+  const [cloudProgress, setCloudProgress] = useState<CloudSyncProgress | null>(null)
 
   const handleCreatePlaylist = async (rawName: string): Promise<boolean> => {
     const name = rawName.trim()
@@ -923,14 +933,68 @@ export default function App(): ReactNode {
       )
     }
     if (active === 'sync') {
+      const cloudBackend = cloudStatus?.backend ?? 'firebase'
+      const cloudState = cloudStatus?.status ?? 'local'
+      const cloudLastSync = cloudStatus?.lastSyncAt ?? null
+      const cloudUserId = cloudStatus?.userId ?? null
       return (
         <section className="card sync-page">
           <header className="library-header">
             <h3>Sync</h3>
           </header>
-          <p className="empty-hint">
-            La sincronización en tiempo real está prevista para la Fase 5.
-          </p>
+          <div className="settings-panel">
+            <h3>Conexión a la nube</h3>
+            <p className="settings-lead">
+              Sincronización en tiempo real entre equipos y móvil con Firebase.
+            </p>
+            <div className="settings-metrics">
+              <div>
+                <span>Backend</span>
+                <strong>{cloudBackend}</strong>
+              </div>
+              <div>
+                <span>Estado</span>
+                <strong>{cloudState}</strong>
+              </div>
+              <div>
+                <span>Usuario</span>
+                <strong>{cloudUserId ?? '—'}</strong>
+              </div>
+              <div>
+                <span>Última sincronización</span>
+                <strong>{cloudLastSync ?? '—'}</strong>
+              </div>
+            </div>
+            <div className="settings-actions">
+              <button
+                className="btn btn-primary"
+                type="button"
+                onClick={() => void handleCloudSyncNow()}
+                disabled={cloudProgress?.phase === 'pushing' || cloudProgress?.phase === 'pulling'}
+              >
+                {cloudProgress?.phase === 'pushing' || cloudProgress?.phase === 'pulling'
+                  ? 'Sincronizando…'
+                  : 'Sincronizar ahora'}
+              </button>
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={() => {
+                  void window.api.cloud.signOut().catch(() => {
+                    setToast({ id: Date.now(), kind: 'error', message: 'No se pudo cerrar la sesión en la nube.' })
+                  })
+                }}
+              >
+                Cerrar sesión
+              </button>
+            </div>
+            {cloudSyncResult ? (
+              <p className="empty-hint">
+                Sincronización completada: {cloudSyncResult.pulled} cambios leídos ·{' '}
+                {cloudSyncResult.pushed} enviados · {(cloudSyncResult.durationMs / 1000).toFixed(2)}s
+              </p>
+            ) : null}
+          </div>
         </section>
       )
     }
@@ -939,6 +1003,9 @@ export default function App(): ReactNode {
         <SettingsPage
           libraryStats={stats}
           onNotify={(kind, message) => setToast({ id: Date.now(), kind, message })}
+          onCloudSyncNow={() => void handleCloudSyncNow()}
+          onCloudSignIn={(email, password) => void handleCloudSignIn(email, password)}
+          onCloudSignOut={() => void handleCloudSignOut()}
         />
       )
     }
@@ -954,6 +1021,41 @@ export default function App(): ReactNode {
       setStats(await window.api.library.getStats())
     } catch {
       // Keep the previous stats if the database is not ready yet.
+    }
+  }, [])
+
+  const handleCloudSyncNow = useCallback(async (): Promise<void> => {
+    setCloudProgress({ phase: 'pushing', pushed: 0, pulled: 0 })
+    const result = await window.api.cloud.syncNow()
+    setCloudSyncResult(result)
+    setCloudProgress({ phase: 'done', pushed: result.pushed, pulled: result.pulled })
+  }, [])
+
+  const handleCloudSignIn = useCallback(async (email: string, password: string): Promise<void> => {
+    const result = await window.api.cloud.signIn(email, password)
+    const status = await window.api.cloud.status()
+    setCloudStatus(status)
+    setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${result.userId}).` })
+  }, [])
+
+  const handleCloudSignOut = useCallback(async (): Promise<void> => {
+    await window.api.cloud.signOut()
+    const status = await window.api.cloud.status()
+    setCloudStatus(status)
+    setToast({ id: Date.now(), kind: 'success', message: 'Sesión cerrada en la nube.' })
+  }, [])
+
+  useEffect(() => {
+    let disposed = false
+    void window.api.cloud.status().then((status) => {
+      if (!disposed) setCloudStatus(status)
+    }).catch(() => {
+      // Cloud status is optional; keep the local-first view when it is unavailable.
+    })
+    const unsubscribe = window.api.cloud.onSyncProgress((progress) => setCloudProgress(progress))
+    return () => {
+      disposed = true
+      unsubscribe()
     }
   }, [])
 

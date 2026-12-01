@@ -255,9 +255,18 @@ interface SettingsPageProps {
     analyzed: number
     duplicates: number
   }
+  onCloudSyncNow?: () => void
+  onCloudSignIn?: (email: string, password: string) => void
+  onCloudSignOut?: () => void
 }
 
-export default function SettingsPage({ onNotify, libraryStats }: SettingsPageProps): ReactNode {
+export default function SettingsPage({
+  onNotify,
+  libraryStats,
+  onCloudSyncNow,
+  onCloudSignIn,
+  onCloudSignOut
+}: SettingsPageProps): ReactNode {
   const [section, setSection] = useState<SettingsSection>('account')
   const [settings, setSettings] = useState<SettingsState>(loadSettings)
   const [showMoreStats, setShowMoreStats] = useState(false)
@@ -530,8 +539,18 @@ export default function SettingsPage({ onNotify, libraryStats }: SettingsPagePro
           <strong>Tu prueba de SetForge:GOLD ha finalizado.</strong>
           <p>Activa un plan para sincronizar tu biblioteca, cues y playlists en la nube.</p>
           <div className="settings-actions">
-            <button className="btn btn-primary" type="button" onClick={() => onNotify('success', 'Planes de nube disponibles próximamente.')}>
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => onCloudSignIn?.(settings.email, 'setforge-cloud-password')}
+            >
               Actualizar a SetForge:GOLD
+            </button>
+            <button className="btn btn-primary" type="button" onClick={() => onCloudSyncNow?.()}>
+              Sincronizar ahora
+            </button>
+            <button className="btn btn-ghost" type="button" onClick={() => onCloudSignOut?.()}>
+              Cerrar sesión
             </button>
             <button className="btn btn-ghost" type="button" onClick={() => onNotify('success', 'La lista de precios estará disponible pronto.')}>
               Precios

@@ -1,9 +1,11 @@
+import type { FirebaseSyncConfig, SyncStatus } from '@setforge/sync'
 import type {
   CuePoint,
   ExportResult,
   LibraryStats,
   PlaylistFolderSummary,
   PlaylistSummary,
+  SyncState,
   Track
 } from '@setforge/core'
 
@@ -123,4 +125,34 @@ export interface SetForgeApi {
   platform: string
   library: LibraryApi
   playlists: PlaylistApi
+  cloud: CloudApi
+}
+
+export interface CloudStatus {
+  backend: 'firebase'
+  status: SyncState
+  config: FirebaseSyncConfig | null
+  lastSyncAt: string | null
+  userId: string | null
+}
+
+export interface CloudSyncResult {
+  pushed: number
+  pulled: number
+  durationMs: number
+}
+
+export interface CloudSyncProgress {
+  phase: 'idle' | 'pushing' | 'pulling' | 'done' | 'error'
+  pushed: number
+  pulled: number
+}
+
+export interface CloudApi {
+  start(config: FirebaseSyncConfig): Promise<CloudStatus>
+  status(): Promise<CloudStatus>
+  syncNow(): Promise<CloudSyncResult>
+  signIn(email: string, password: string): Promise<{ userId: string }>
+  signOut(): Promise<void>
+  onSyncProgress(listener: (progress: CloudSyncProgress) => void): () => void
 }

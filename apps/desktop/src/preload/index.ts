@@ -3,6 +3,10 @@ import type { IpcRendererEvent } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type {
   AnalysisProgress,
+  CloudApi,
+  CloudSyncProgress,
+  CloudSyncResult,
+  CloudStatus,
   ImportProgress,
   LibraryApi,
   PlaylistApi,
@@ -63,6 +67,16 @@ const playlists: PlaylistApi = {
     ipcRenderer.invoke('playlists:set-folder', playlistId, folderId)
 }
 
+const cloud: CloudApi = {
+  start: (config) => ipcRenderer.invoke('cloud:start', config),
+  status: () => ipcRenderer.invoke('cloud:status'),
+  syncNow: () => ipcRenderer.invoke('cloud:sync'),
+  signIn: (email, password) => ipcRenderer.invoke('cloud:sign-in', email, password),
+  signOut: () => ipcRenderer.invoke('cloud:sign-out'),
+  onSyncProgress: (listener) =>
+    subscribe<CloudSyncProgress>('cloud:sync-progress', listener)
+}
+
 const api: SetForgeApi = {
   versions: {
     electron: process.versions.electron,
@@ -72,7 +86,8 @@ const api: SetForgeApi = {
   },
   platform: process.platform,
   library,
-  playlists
+  playlists,
+  cloud
 }
 
 if (process.contextIsolated) {
