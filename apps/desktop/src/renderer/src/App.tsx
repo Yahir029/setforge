@@ -8,8 +8,14 @@ import {
   formatDuration,
   formatEnergy
 } from '@setforge/core'
-import type { LibraryStats, Track } from '@setforge/core'
-import type { AnalysisProgress, ImportProgress } from '../../shared/ipc'
+import type { LibraryStats, PlaylistFolderSummary, PlaylistSummary, Track } from '@setforge/core'
+import type { AnalysisProgress, ImportProgress, LibraryFolder } from '../../shared/ipc'
+import ExportPage from './ExportPage'
+import ImportPage from './ImportPage'
+import CollectionSidebar from './CollectionSidebar'
+import type { CollectionKind } from './CollectionSidebar'
+import PlaylistPanel from './PlaylistPanel'
+import SettingsPage from './SettingsPage'
 import TrackDetail from './TrackDetail'
 
 type IconName =
@@ -17,12 +23,20 @@ type IconName =
   | 'playlist'
   | 'track'
   | 'sync'
+  | 'import'
   | 'export'
   | 'settings'
   | 'search'
   | 'folder'
+  | 'heart'
 
-type NavId = 'library' | 'playlists' | 'tracks' | 'sync' | 'export' | 'settings'
+type NavId =
+  | 'library'
+  | 'tracks'
+  | 'sync'
+  | 'import'
+  | 'export'
+  | 'settings'
 
 interface NavItem {
   id: NavId
@@ -73,6 +87,13 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
       <path d="M21 3v5h-5" />
     </>
   ),
+  import: (
+    <>
+      <path d="M12 3v12" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M5 21h14" />
+    </>
+  ),
   export: (
     <>
       <path d="M12 16V3" />
@@ -97,14 +118,20 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
       <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
       <path d="M3 10h18" />
     </>
+  ),
+  heart: (
+    <>
+      <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 20l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" />
+    </>
   )
 }
 
-function Icon({ name, size = 18 }: { name: IconName; size?: number }): ReactNode {
+function Icon({ name, size = 18, className }: { name: IconName; size?: number; className?: string }): ReactNode {
   return (
     <svg
       width={size}
       height={size}
+      className={className}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -150,18 +177,9 @@ const NAV_ITEMS: NavItem[] = [
     description: 'Importa, analiza y organiza todos tus tracks en un solo lugar.'
   },
   {
-    id: 'playlists',
-    label: 'Playlists',
-    icon: 'playlist',
-    soon: 'Fase 3',
-    phase: 'Fase 3',
-    description: 'Playlists manuales, smart playlists y orden con fractional indexing.'
-  },
-  {
     id: 'tracks',
     label: 'Tracks',
     icon: 'track',
-    soon: 'Fase 2',
     phase: 'Fase 2',
     description: 'Waveforms, BPM, tonalidad, energía y cue points por track.'
   },
@@ -174,10 +192,16 @@ const NAV_ITEMS: NavItem[] = [
     description: 'Sincronización en tiempo real entre equipos y móvil con Firebase.'
   },
   {
+    id: 'import',
+    label: 'Importar',
+    icon: 'import',
+    phase: 'Fase 4',
+    description: 'Importa desde Rekordbox, Traktor, Serato, VirtualDJ, Engine DJ, M3U y más.'
+  },
+  {
     id: 'export',
     label: 'Exportar',
     icon: 'export',
-    soon: 'Fase 4',
     phase: 'Fase 4',
     description: 'M3U8, Rekordbox XML, Traktor NML y exportación a USB.'
   },
@@ -185,7 +209,6 @@ const NAV_ITEMS: NavItem[] = [
     id: 'settings',
     label: 'Ajustes',
     icon: 'settings',
-    soon: 'Fase 1',
     phase: 'Fase 1',
     description: 'Rutas de música, apariencia, cuenta y preferencias de análisis.'
   }
@@ -231,6 +254,23 @@ function StatsGrid({ stats }: { stats: LibraryStats }): ReactNode {
   )
 }
 
+function formatAddedDate(iso?: string): string {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: 'numeric' })
+}
+
+function keyColor(key?: string): string {
+  const value = (key ?? '').toUpperCase()
+  const mode = value.endsWith('D') ? 'D' : value.endsWith('M') ? 'M' : ''
+  const palette = ['#2ee6a8', '#ff3d6e', '#ffd166', '#38bdf8']
+  const index = [...(value || '1')].reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % palette.length
+  if (mode === 'D') return palette[0]
+  if (mode === 'M') return palette[1]
+  return palette[index]
+}
+
 function TrackArt({ track }: { track: Track }): ReactNode {
   const [failed, setFailed] = useState(false)
   const url = track.artworkPath
@@ -261,7 +301,12 @@ function TrackTable({
   total,
   loading,
   selectedId,
+  selectedIds,
+  title = 'Tracks',
+  description,
   onSelect,
+  onToggleSelect,
+  onToggleAll,
   onReveal,
   onLoadMore
 }: {
@@ -269,18 +314,26 @@ function TrackTable({
   total: number
   loading: boolean
   selectedId: string | null
+  selectedIds: string[]
+  title?: string
+  description?: string
   onSelect: (id: string) => void
+  onToggleSelect: (id: string) => void
+  onToggleAll: (checked: boolean) => void
   onReveal: (id: string) => void
   onLoadMore: () => void
 }): ReactNode {
+  const allVisibleSelected =
+    tracks.length > 0 && tracks.every((track) => selectedIds.includes(track.id))
+
   return (
     <section className="card library-card">
       <header className="library-header">
         <div>
-          <h3>Tracks</h3>
+          <h3>{title}</h3>
           <p>
-            {total.toLocaleString('es-MX')} {total === 1 ? 'track' : 'tracks'} en tu
-            biblioteca · clic para detalles · doble clic para mostrar en la carpeta
+            {description ??
+              `${total.toLocaleString('es-MX')} ${total === 1 ? 'track' : 'tracks'} en tu biblioteca · clic para detalles · doble clic para mostrar en la carpeta`}
           </p>
         </div>
         <span className="counter">{tracks.length.toLocaleString('es-MX')} visibles</span>
@@ -290,15 +343,29 @@ function TrackTable({
         <table className="track-table">
           <thead>
             <tr>
+              <th className="col-status">Estado</th>
+              <th className="col-select">
+                <input
+                  type="checkbox"
+                  aria-label="Seleccionar todos los tracks visibles"
+                  checked={allVisibleSelected}
+                  onChange={(event) => onToggleAll(event.target.checked)}
+                />
+              </th>
               <th className="col-art" aria-label="Carátula" />
+              <th className="col-heart" aria-label="Favorita" />
+              <th className="col-added">Added</th>
               <th>Título</th>
               <th>Artista</th>
               <th className="col-album">Álbum</th>
+              <th className="col-duration">Time</th>
               <th className="col-bpm">BPM</th>
               <th className="col-key">Key</th>
-              <th className="col-energy">Energía</th>
+              <th className="col-rating">Rating</th>
               <th className="col-genre">Género</th>
-              <th className="col-duration">Dur.</th>
+              <th className="col-year">Año</th>
+              <th className="col-comments">Comentarios</th>
+              <th className="col-tags">Etiquetas</th>
             </tr>
           </thead>
           <tbody>
@@ -310,38 +377,63 @@ function TrackTable({
                 onClick={() => onSelect(track.id)}
                 onDoubleClick={() => onReveal(track.id)}
               >
+                <td className="col-status">
+                  <span className="status-dot" aria-hidden="true" />
+                  {track.waveform && track.waveform.length > 0 ? (
+                    <Icon name="track" size={12} className="status-wave" />
+                  ) : null}
+                </td>
+                <td className="col-select" onClick={(event) => event.stopPropagation()}>
+                  <input
+                    type="checkbox"
+                    aria-label={`Seleccionar ${track.title}`}
+                    checked={selectedIds.includes(track.id)}
+                    onChange={() => onToggleSelect(track.id)}
+                  />
+                </td>
                 <td className="col-art">
                   <TrackArt track={track} />
                 </td>
+                <td className="col-heart">
+                  <button
+                    type="button"
+                    className={`heart-btn${(track.rating ?? 0) > 0 ? ' active' : ''}`}
+                    aria-label={`Marcar favorita ${track.title}`}
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <Icon name="heart" size={13} />
+                  </button>
+                </td>
+                <td className="col-added">{formatAddedDate(track.addedAt)}</td>
                 <td>
                   <span className="track-title">{track.title}</span>
                 </td>
                 <td className="track-artist">{track.artist}</td>
                 <td className="col-album track-dim">{track.album ?? '—'}</td>
+                <td className="col-duration track-dim">{formatDuration(track.duration)}</td>
                 <td className="col-bpm">{formatBpm(track.bpm)}</td>
                 <td className="col-key">
-                  <span className="key-pill" title={track.musicalKey ?? undefined}>
+                  <span
+                    className="key-pill"
+                    style={{ color: keyColor(track.camelotKey ?? track.musicalKey) }}
+                    title={track.musicalKey ?? undefined}
+                  >
                     {track.camelotKey ?? track.musicalKey ?? '—'}
                   </span>
                 </td>
-                <td className="col-energy">
-                  {track.energy != null ? (
-                    <span className="energy" title={`Energía ${formatEnergy(track.energy)}/10`}>
-                      <span className="energy-bar">
-                        <span
-                          style={{
-                            width: `${Math.min(100, Math.max(0, (track.energy / 10) * 100))}%`
-                          }}
-                        />
+                <td className="col-rating">
+                  <span className="track-stars" title={`Rating ${track.rating ?? 0} de 5`}>
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <span key={star} className={star <= (track.rating ?? 0) ? 'on' : undefined}>
+                        ★
                       </span>
-                      <em>{formatEnergy(track.energy)}</em>
-                    </span>
-                  ) : (
-                    <span className="track-dim">—</span>
-                  )}
+                    ))}
+                  </span>
                 </td>
                 <td className="col-genre track-dim">{track.genre ?? '—'}</td>
-                <td className="col-duration track-dim">{formatDuration(track.duration)}</td>
+                <td className="col-year track-dim">{track.year ?? '—'}</td>
+                <td className="col-comments track-dim">{track.comment ?? '—'}</td>
+                <td className="col-tags track-dim">—</td>
               </tr>
             ))}
           </tbody>
@@ -546,7 +638,312 @@ export default function App(): ReactNode {
   const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null)
   const [analysisVersion, setAnalysisVersion] = useState(0)
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null)
+  const [selectedTrackIds, setSelectedTrackIds] = useState<string[]>([])
+  const [playlists, setPlaylists] = useState<PlaylistSummary[]>([])
+  const [collectionKind, setCollectionKind] = useState<CollectionKind>('all')
+  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null)
+  const [playlistTracks, setPlaylistTracks] = useState<Track[]>([])
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false)
+  const [folders, setFolders] = useState<LibraryFolder[]>([])
+  const [playlistFolders, setPlaylistFolders] = useState<PlaylistFolderSummary[]>([])
+  const [activeFolder, setActiveFolder] = useState<{ path: string; name: string } | null>(null)
+
   const [toast, setToast] = useState<ToastMessage | null>(null)
+
+  const handleCreatePlaylist = async (rawName: string): Promise<boolean> => {
+    const name = rawName.trim()
+    if (!name) {
+      setToast({ id: Date.now(), kind: 'error', message: 'Escribe un nombre para la playlist.' })
+      return false
+    }
+    try {
+      setPlaylists(await window.api.playlists.create(name))
+      setStats(await window.api.library.getStats())
+      setToast({ id: Date.now(), kind: 'success', message: `Playlist "${name}" creada.` })
+      return true
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo crear la playlist.'
+      })
+      return false
+    }
+  }
+
+  const handleRenamePlaylist = async (id: string, rawName: string): Promise<boolean> => {
+    const name = rawName.trim()
+    if (!name) return false
+    try {
+      setPlaylists(await window.api.playlists.update(id, { name }))
+      return true
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo renombrar la playlist.'
+      })
+      return false
+    }
+  }
+
+  const handleDeletePlaylist = async (id: string): Promise<void> => {
+    try {
+      setPlaylists(await window.api.playlists.remove(id))
+      setStats(await window.api.library.getStats())
+      if (activePlaylistId === id) {
+        setActivePlaylistId(null)
+        setPlaylistTracks([])
+        setCollectionKind('all')
+      }
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo eliminar la playlist.'
+      })
+    }
+  }
+
+  const handleSelectPlaylist = async (id: string): Promise<void> => {
+    setCollectionKind('playlist')
+    setActivePlaylistId(id)
+    setSelectedTrackIds([])
+    setQuery('')
+    setActiveFolder(null)
+    try {
+      setPlaylistTracks(await window.api.playlists.getTracks(id))
+    } catch (error) {
+      setPlaylistTracks([])
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo abrir la playlist.'
+      })
+    }
+  }
+
+  const handleSelectAllTracks = (): void => {
+    setCollectionKind('all')
+    setActivePlaylistId(null)
+    setQuery('')
+    setActiveFolder(null)
+  }
+
+  const handleSelectRecent = (): void => {
+    setCollectionKind('recent')
+    setActivePlaylistId(null)
+    setQuery('')
+    setActiveFolder(null)
+  }
+
+  const handleSelectFolder = (path: string, name: string): void => {
+    setActive('library')
+    setCollectionKind('folder')
+    setActiveFolder({ path, name })
+    setActivePlaylistId(null)
+    setSelectedTrackIds([])
+    setQuery('')
+  }
+
+  const loadFolders = useCallback(async (): Promise<void> => {
+    try {
+      setFolders(await window.api.library.getFolders())
+    } catch {
+      // Keep the previous tree if the database is not ready.
+    }
+  }, [])
+
+  const loadPlaylistFolders = useCallback(async (): Promise<void> => {
+    try {
+      setPlaylistFolders(await window.api.playlists.listFolders())
+    } catch {
+      // Ignore folder load errors.
+    }
+  }, [])
+
+  const handleQueryChange = (value: string): void => {
+    setQuery(value)
+    if (collectionKind === 'playlist') {
+      setCollectionKind('all')
+      setActivePlaylistId(null)
+    }
+  }
+
+  const handleAddSelectedToPlaylist = async (playlistId: string): Promise<void> => {
+    if (selectedTrackIds.length === 0) {
+      setToast({ id: Date.now(), kind: 'error', message: 'Selecciona tracks en la biblioteca primero.' })
+      return
+    }
+    try {
+      await Promise.all(
+        selectedTrackIds.map((trackId) => window.api.playlists.addTrack(playlistId, trackId))
+      )
+      setPlaylists(await window.api.playlists.list())
+      if (activePlaylistId === playlistId) {
+        setPlaylistTracks(await window.api.playlists.getTracks(playlistId))
+      }
+      setToast({
+        id: Date.now(),
+        kind: 'success',
+        message: `${selectedTrackIds.length} track(s) añadidos a la playlist.`
+      })
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudieron añadir los tracks.'
+      })
+    }
+  }
+
+  // Helper to determine page based on active tab
+  const getRenderPage = () => {
+    if (active === 'library') {
+      const recentTracks = [...tracks].sort((a, b) => b.addedAt.localeCompare(a.addedAt))
+      const visibleTracks =
+        collectionKind === 'recent'
+          ? recentTracks
+          : collectionKind === 'playlist'
+            ? playlistTracks
+            : collectionKind === 'folder'
+              ? tracks
+              : tracks
+      const visibleTotal =
+        collectionKind === 'playlist'
+          ? playlistTracks.length
+          : collectionKind === 'folder'
+            ? total
+            : total
+      const activePlaylist = playlists.find((playlist) => playlist.id === activePlaylistId)
+      const title =
+        collectionKind === 'playlist'
+          ? (activePlaylist?.name ?? 'Playlist')
+          : collectionKind === 'recent'
+            ? 'Añadidos recientemente'
+            : collectionKind === 'folder'
+              ? (activeFolder?.name ?? 'Carpeta')
+              : 'Todos los tracks'
+      const description =
+        collectionKind === 'playlist'
+          ? `${playlistTracks.length.toLocaleString('es-MX')} track(s) en esta playlist · clic para detalles`
+          : collectionKind === 'recent'
+            ? 'Ordenados por fecha de incorporación · clic para detalles'
+            : collectionKind === 'folder'
+              ? `${total.toLocaleString('es-MX')} track(s) en esta carpeta · clic para detalles`
+              : undefined
+
+      return (
+        <div className="library-main">
+          <label className="library-search">
+            <Icon name="search" size={15} />
+            <input
+              value={query}
+              onChange={(event) => handleQueryChange(event.target.value)}
+              placeholder="Buscar en todos los tracks"
+              aria-label="Buscar en todos los tracks"
+            />
+          </label>
+
+          <StatsGrid stats={stats} />
+          {progress ? <ImportProgressCard progress={progress} /> : null}
+          {analysisProgress ? (
+            <AnalysisProgressCard progress={analysisProgress} />
+          ) : null}
+          {collectionKind === 'playlist' && playlistTracks.length === 0 ? (
+            <section className="card empty-playlist">
+              <h3>{title}</h3>
+              <p>
+                Esta playlist aún no tiene tracks. Selecciona tracks en la biblioteca y usa
+                el menú <strong>···</strong> de la playlist para añadirlos.
+              </p>
+            </section>
+          ) : collectionKind === 'folder' && total === 0 && !query ? (
+            <section className="card empty-playlist">
+              <h3>{title}</h3>
+              <p>Esta carpeta no tiene tracks.</p>
+            </section>
+          ) : loading && tracks.length === 0 && stats.tracks === 0 ? (
+            <section className="card loading-card">
+              <span className="spinner" />
+              Cargando biblioteca…
+            </section>
+          ) : stats.tracks === 0 && tracks.length === 0 && !query ? (
+            <EmptyLibrary onImport={() => void handleImport()} importing={importing} />
+          ) : visibleTracks.length === 0 ? (
+            <NoResults query={query} />
+          ) : (
+            <TrackTable
+              tracks={visibleTracks}
+              total={visibleTotal}
+              loading={loading}
+              selectedId={selectedTrackId}
+              selectedIds={selectedTrackIds}
+              title={title}
+              description={description}
+              onSelect={setSelectedTrackId}
+              onToggleSelect={handleToggleSelect}
+              onToggleAll={handleToggleAll}
+              onReveal={(id) => void handleReveal(id)}
+              onLoadMore={handleLoadMore}
+            />
+          )}
+        </div>
+      )
+    }
+    if (active === 'import') {
+      return (
+        <ImportPage
+          onNotify={(kind, message) => setToast({ id: Date.now(), kind, message })}
+          onImportTracks={handleImport}
+        />
+      )
+    }
+    if (active === 'export') {
+      return (
+        <ExportPage
+          onNotify={(kind, message) => setToast({ id: Date.now(), kind, message })}
+        />
+      )
+    }
+    if (active === 'tracks') {
+      return (
+        <TrackTable
+          tracks={tracks}
+          total={total}
+          loading={loading}
+          selectedId={selectedTrackId}
+          selectedIds={selectedTrackIds}
+          onSelect={setSelectedTrackId}
+          onToggleSelect={handleToggleSelect}
+          onToggleAll={handleToggleAll}
+          onReveal={(id) => void handleReveal(id)}
+          onLoadMore={handleLoadMore}
+        />
+      )
+    }
+    if (active === 'sync') {
+      return (
+        <section className="card sync-page">
+          <header className="library-header">
+            <h3>Sync</h3>
+          </header>
+          <p className="empty-hint">
+            La sincronización en tiempo real está prevista para la Fase 5.
+          </p>
+        </section>
+      )
+    }
+    if (active === 'settings') {
+      return (
+        <SettingsPage
+          libraryStats={stats}
+          onNotify={(kind, message) => setToast({ id: Date.now(), kind, message })}
+        />
+      )
+    }
+    return <Placeholder item={current} />
+  }
   const searchRef = useRef<HTMLInputElement>(null)
 
   const current = NAV_ITEMS.find((item) => item.id === active) ?? NAV_ITEMS[0]
@@ -564,7 +961,8 @@ export default function App(): ReactNode {
     async (term: string, offset = 0, append = false): Promise<void> => {
       setLoading(true)
       try {
-        const page = await window.api.library.getTracks(term, PAGE_SIZE, offset)
+        const folderPath = collectionKind === 'folder' ? activeFolder?.path ?? null : null
+        const page = await window.api.library.getTracks(term, PAGE_SIZE, offset, folderPath)
         setTracks((previous) => (append ? [...previous, ...page.tracks] : page.tracks))
         setTotal(page.total)
       } catch (error) {
@@ -577,8 +975,12 @@ export default function App(): ReactNode {
         setLoading(false)
       }
     },
-    []
+    [collectionKind, activeFolder]
   )
+
+  useEffect(() => {
+    void loadTracks(query, 0, false)
+  }, [loadTracks, query])
 
   const closeToast = useCallback(() => setToast(null), [])
 
@@ -591,11 +993,21 @@ export default function App(): ReactNode {
   }, [loadStats])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadTracks(query, 0, false)
-    }, 220)
-    return () => window.clearTimeout(timer)
-  }, [query, loadTracks])
+    void window.api.playlists
+      .list()
+      .then(setPlaylists)
+      .catch(() => {
+        // Playlists are optional; keep the empty state if the DB is not ready.
+      })
+  }, [])
+
+  useEffect(() => {
+    void loadFolders()
+  }, [loadFolders])
+
+  useEffect(() => {
+    void loadPlaylistFolders()
+  }, [loadPlaylistFolders])
 
   useEffect(() => {
     return window.api.library.onImportProgress((next) => setProgress(next))
@@ -630,11 +1042,145 @@ export default function App(): ReactNode {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [selectedTrackId])
 
-  const handleImport = useCallback(async (): Promise<void> => {
-    if (importing) return
+  const handleSelectAllVisible = useCallback((): void => {
+    const source = collectionKind === 'playlist' ? playlistTracks : tracks
+    setSelectedTrackIds(source.map((track) => track.id))
+  }, [collectionKind, playlistTracks, tracks])
+
+  const handleCreatePlaylistFolder = async (rawName: string): Promise<boolean> => {
+    const name = rawName.trim()
+    if (!name) {
+      setToast({ id: Date.now(), kind: 'error', message: 'Escribe un nombre para la carpeta.' })
+      return false
+    }
+    try {
+      setPlaylistFolders(await window.api.playlists.createFolder(name))
+      setToast({ id: Date.now(), kind: 'success', message: `Carpeta "${name}" creada.` })
+      return true
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo crear la carpeta.'
+      })
+      return false
+    }
+  }
+
+  const handleMovePlaylistToFolder = async (playlistId: string, folderId: string | null): Promise<void> => {
+    try {
+      setPlaylists(await window.api.playlists.setFolder(playlistId, folderId))
+      setPlaylistFolders(await window.api.playlists.listFolders())
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo mover la playlist.'
+      })
+    }
+  }
+
+  const handleRefreshPlaylists = async (): Promise<void> => {
+    try {
+      const [nextPlaylists, nextFolders] = await Promise.all([
+        window.api.playlists.list(),
+        window.api.playlists.listFolders()
+      ])
+      setPlaylists(nextPlaylists)
+      setPlaylistFolders(nextFolders)
+      if (activePlaylistId) {
+        setPlaylistTracks(await window.api.playlists.getTracks(activePlaylistId))
+      }
+      setToast({ id: Date.now(), kind: 'success', message: 'Playlists actualizadas.' })
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo refrescar las playlists.'
+      })
+    }
+  }
+
+  const handleRefreshFolders = async (): Promise<void> => {
+    try {
+      await Promise.all([loadFolders(), loadStats(), loadTracks(query, 0, false)])
+      setToast({ id: Date.now(), kind: 'success', message: 'Carpetas actualizadas.' })
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo refrescar las carpetas.'
+      })
+    }
+  }
+
+  const handleDeletePlaylistFolder = async (id: string): Promise<void> => {
+    try {
+      setPlaylistFolders(await window.api.playlists.removeFolder(id))
+      setPlaylists(await window.api.playlists.list())
+      setToast({ id: Date.now(), kind: 'success', message: 'Carpeta eliminada.' })
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo eliminar la carpeta.'
+      })
+    }
+  }
+
+  const handleBulkDeleteSidebar = async (selection: {
+    playlists: string[]
+    folders: string[]
+  }): Promise<void> => {
+    try {
+      await Promise.all([
+        ...selection.playlists.map((id) => window.api.playlists.remove(id)),
+        ...selection.folders.map((id) => window.api.playlists.removeFolder(id))
+      ])
+      const [nextPlaylists, nextFolders] = await Promise.all([
+        window.api.playlists.list(),
+        window.api.playlists.listFolders()
+      ])
+      setPlaylists(nextPlaylists)
+      setPlaylistFolders(nextFolders)
+      if (activePlaylistId && selection.playlists.includes(activePlaylistId)) {
+        setActivePlaylistId(null)
+        setPlaylistTracks([])
+        setCollectionKind('all')
+      }
+      setToast({
+        id: Date.now(),
+        kind: 'success',
+        message: `${selection.playlists.length + selection.folders.length} elemento(s) eliminados.`
+      })
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudieron eliminar los elementos.'
+      })
+    }
+  }
+
+  const handleCreateLibraryFolder = async (parentPath: string, name: string): Promise<void> => {
+    try {
+      await window.api.library.createFolder(parentPath, name)
+      await loadFolders()
+      setToast({ id: Date.now(), kind: 'success', message: `Carpeta "${name}" creada.` })
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo crear la carpeta.'
+      })
+    }
+  }
+
+  const handleImport = useCallback(async (): Promise<boolean> => {
+    if (importing) return false
 
     const folder = await window.api.library.pickFolder()
-    if (!folder) return
+    if (!folder) return false
 
     setImporting(true)
     setProgress({ phase: 'scanning', processed: 0, total: 0 })
@@ -653,13 +1199,15 @@ export default function App(): ReactNode {
         message: `${parts.join(' · ')} (${summary.total.toLocaleString('es-MX')} archivos)`
       })
 
-      await Promise.all([loadStats(), loadTracks(query, 0, false)])
+      await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+      return true
     } catch (error) {
       setToast({
         id: Date.now(),
         kind: 'error',
         message: error instanceof Error ? error.message : 'No se pudo importar la carpeta.'
       })
+      return false
     } finally {
       setImporting(false)
       setProgress(null)
@@ -669,6 +1217,19 @@ export default function App(): ReactNode {
   const handleLoadMore = useCallback((): void => {
     void loadTracks(query, tracks.length, true)
   }, [loadTracks, query, tracks.length])
+
+  const handleToggleSelect = useCallback((id: string): void => {
+    setSelectedTrackIds((previous) =>
+      previous.includes(id) ? previous.filter((value) => value !== id) : [...previous, id]
+    )
+  }, [])
+
+  const handleToggleAll = useCallback(
+    (checked: boolean): void => {
+      setSelectedTrackIds(checked ? tracks.map((track) => track.id) : [])
+    },
+    [tracks]
+  )
 
   const handleReveal = useCallback(async (id: string): Promise<void> => {
     try {
@@ -742,6 +1303,42 @@ export default function App(): ReactNode {
           ))}
         </nav>
 
+        <CollectionSidebar
+          stats={stats}
+          folders={folders}
+          kind={collectionKind}
+          activeFolderPath={activeFolder?.path ?? null}
+          onSelectAll={handleSelectAllTracks}
+          onSelectRecent={handleSelectRecent}
+          onSelectFolder={handleSelectFolder}
+          onCreateFolder={(parentPath, name) => handleCreateLibraryFolder(parentPath, name)}
+          onRefreshFolders={() => handleRefreshFolders()}
+        />
+
+        <PlaylistPanel
+          playlists={playlists}
+          folders={playlistFolders}
+          kind={collectionKind}
+          activePlaylistId={activePlaylistId}
+          selectedCount={selectedTrackIds.length}
+          creating={creatingPlaylist}
+          onStartCreate={() => setCreatingPlaylist(true)}
+          onCancelCreate={() => setCreatingPlaylist(false)}
+          onCreate={handleCreatePlaylist}
+          onSelect={(id) => {
+            setActive('library')
+            void handleSelectPlaylist(id)
+          }}
+          onRename={handleRenamePlaylist}
+          onDelete={(id) => void handleDeletePlaylist(id)}
+          onAddSelected={(id) => void handleAddSelectedToPlaylist(id)}
+          onMoveToFolder={(playlistId, folderId) => void handleMovePlaylistToFolder(playlistId, folderId)}
+          onDeleteFolder={(id) => void handleDeletePlaylistFolder(id)}
+          onBulkDelete={(selection) => void handleBulkDeleteSidebar(selection)}
+          onSelectAll={handleSelectAllVisible}
+          onRefreshPlaylists={() => void handleRefreshPlaylists()}
+        />
+
         <div className="sidebar-card">
           <span className="status-dot" />
           <div>
@@ -790,44 +1387,21 @@ export default function App(): ReactNode {
             >
               {analyzing ? 'Analizando…' : 'Analizar'}
             </button>
-            <button className="btn btn-ghost" type="button" disabled>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              onClick={() => {
+                setActive('library')
+                setCreatingPlaylist(true)
+              }}
+            >
               Nueva playlist
             </button>
           </div>
         </header>
 
         <main className="main">
-          {active === 'library' ? (
-            <>
-              <StatsGrid stats={stats} />
-              {progress ? <ImportProgressCard progress={progress} /> : null}
-              {analysisProgress ? (
-                <AnalysisProgressCard progress={analysisProgress} />
-              ) : null}
-              {loading && tracks.length === 0 && stats.tracks === 0 ? (
-                <section className="card loading-card">
-                  <span className="spinner" />
-                  Cargando biblioteca…
-                </section>
-              ) : stats.tracks === 0 && tracks.length === 0 && !query ? (
-                <EmptyLibrary onImport={() => void handleImport()} importing={importing} />
-              ) : tracks.length === 0 ? (
-                <NoResults query={query} />
-              ) : (
-                <TrackTable
-                  tracks={tracks}
-                  total={total}
-                  loading={loading}
-                  selectedId={selectedTrackId}
-                  onSelect={setSelectedTrackId}
-                  onReveal={(id) => void handleReveal(id)}
-                  onLoadMore={handleLoadMore}
-                />
-              )}
-            </>
-          ) : (
-            <Placeholder item={current} />
-          )}
+          {getRenderPage()}
         </main>
 
         <footer className="statusbar">

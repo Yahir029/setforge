@@ -21,6 +21,22 @@ export type DjSoftware =
   | 'apple-music'
   | 'itunes'
 
+export type ExportFormat = 'm3u8' | 'rekordbox-xml' | 'traktor-nml' | 'usb'
+
+export interface ExportResult {
+  format: ExportFormat
+  success: boolean
+  message: string
+  filePath?: string
+  errors?: string[]
+  stats?: {
+    totalTracks: number
+    exportedTracks: number
+    skippedTracks: number
+    errors: string[]
+  }
+}
+
 export interface Track {
   id: TrackId
   title: string
@@ -69,8 +85,11 @@ export interface CuePoint {
 export type SmartRuleField =
   | 'bpm'
   | 'musicalKey'
+  | 'camelotKey'
   | 'genre'
   | 'artist'
+  | 'album'
+  | 'title'
   | 'rating'
   | 'energy'
   | 'year'
@@ -91,6 +110,104 @@ export interface SmartRule {
   value: string | number | [number, number]
 }
 
+export interface SmartRuleFieldInfo {
+  field: SmartRuleField
+  label: string
+  kind: 'text' | 'number'
+  /** Operators offered by the rule builder, in display order. */
+  operators: SmartRuleOperator[]
+  /** Short hint shown next to the value input. */
+  hint?: string
+}
+
+export const SMART_RULE_FIELDS: readonly SmartRuleFieldInfo[] = [
+  {
+    field: 'bpm',
+    label: 'BPM',
+    kind: 'number',
+    operators: ['between', 'is', 'gt', 'gte', 'lt', 'lte'],
+    hint: '60 – 200'
+  },
+  {
+    field: 'musicalKey',
+    label: 'Tonalidad',
+    kind: 'text',
+    operators: ['is', 'isNot', 'contains'],
+    hint: 'Am, F#m, C…'
+  },
+  {
+    field: 'camelotKey',
+    label: 'Camelot',
+    kind: 'text',
+    operators: ['is', 'isNot', 'contains'],
+    hint: '8A, 11B…'
+  },
+  {
+    field: 'energy',
+    label: 'Energía',
+    kind: 'number',
+    operators: ['between', 'is', 'gt', 'gte', 'lt', 'lte'],
+    hint: '0 – 10'
+  },
+  {
+    field: 'rating',
+    label: 'Rating',
+    kind: 'number',
+    operators: ['between', 'is', 'gt', 'gte', 'lt', 'lte'],
+    hint: '0 – 5'
+  },
+  {
+    field: 'genre',
+    label: 'Género',
+    kind: 'text',
+    operators: ['is', 'isNot', 'contains'],
+    hint: 'House, Techno…'
+  },
+  {
+    field: 'artist',
+    label: 'Artista',
+    kind: 'text',
+    operators: ['is', 'isNot', 'contains'],
+    hint: 'Nombre del artista'
+  },
+  {
+    field: 'album',
+    label: 'Álbum',
+    kind: 'text',
+    operators: ['is', 'isNot', 'contains'],
+    hint: 'Nombre del álbum'
+  },
+  {
+    field: 'title',
+    label: 'Título',
+    kind: 'text',
+    operators: ['is', 'isNot', 'contains'],
+    hint: 'Nombre del track'
+  },
+  {
+    field: 'year',
+    label: 'Año',
+    kind: 'number',
+    operators: ['between', 'is', 'gt', 'gte', 'lt', 'lte'],
+    hint: '1990 – 2026'
+  }
+]
+
+export const SMART_RULE_OPERATOR_LABELS: Readonly<Record<SmartRuleOperator, string>> = {
+  is: 'es',
+  isNot: 'no es',
+  contains: 'contiene',
+  gt: 'mayor que',
+  gte: 'mayor o igual',
+  lt: 'menor que',
+  lte: 'menor o igual',
+  between: 'entre'
+}
+
+export function smartRuleField(field: SmartRuleField): SmartRuleFieldInfo | undefined {
+  return SMART_RULE_FIELDS.find((item) => item.field === field)
+}
+
 export interface Playlist {
   id: string
   name: string
@@ -102,6 +219,24 @@ export interface Playlist {
   updatedAt: ISODateString
 }
 
+export interface PlaylistSummary {
+  id: string
+  name: string
+  description?: string
+  isSmart: boolean
+  trackCount: number
+  folderId?: string | null
+  updatedAt: ISODateString
+}
+
+export interface PlaylistFolderSummary {
+  id: string
+  name: string
+  playlistCount: number
+  createdAt: ISODateString
+  updatedAt: ISODateString
+}
+
 export interface LibraryStats {
   tracks: number
   playlists: number
@@ -109,9 +244,18 @@ export interface LibraryStats {
   duplicates: number
 }
 
+export type DuplicateReason = 'hash' | 'metadata'
+
+export interface DuplicateGroup {
+  /** Stable key for the group (hash or normalized artist/title). */
+  id: string
+  reason: DuplicateReason
+  tracks: Track[]
+}
+
 export type SyncState = 'local' | 'syncing' | 'synced' | 'offline' | 'error'
 
-/** Camelot wheel: camelot code -> musical key. */
+/** Cameloc wheel: camelot code -> musical key. */
 export const CAMELOT_WHEEL: Readonly<Record<string, string>> = {
   '1A': 'Abm',
   '1B': 'B',
@@ -139,7 +283,8 @@ export const CAMELOT_WHEEL: Readonly<Record<string, string>> = {
   '12B': 'E'
 }
 
-const CAMELOT_BY_KEY: Readonly<Record<string, string>> = Object.fromEntries(
+/*camelot code -> musical key.*/
+export const CAMELOT_BY_KEY: Readonly<Record<string, string>> = Object.fromEntries(
   Object.entries(CAMELOT_WHEEL).map(([code, key]) => [key, code])
 )
 
@@ -154,6 +299,7 @@ const MAJOR_ENHARMONIC: Readonly<Record<string, string>> = {
   Bb: 'Bb'
 }
 
+/*minor enharmonic*/
 const MINOR_ENHARMONIC: Readonly<Record<string, string>> = {
   'C#': 'C#m',
   Db: 'C#m',
@@ -217,4 +363,25 @@ export function formatBpm(bpm?: number | null): string {
 
 export function emptyLibraryStats(): LibraryStats {
   return { tracks: 0, playlists: 0, analyzed: 0, duplicates: 0 }
+}
+
+export function canExportTo(format: ExportFormat, software: DjSoftware): boolean {
+  const supported: Readonly<Record<ExportFormat, Readonly<DjSoftware[]>>> = {
+    m3u8: [
+      'rekordbox',
+      'engine-dj',
+      'mixxx',
+      'cross-dj',
+      'virtualdj',
+      'djay-pro',
+      'djuced',
+      'dex',
+      'ultramixer'
+    ],
+    'rekordbox-xml': ['rekordbox'],
+    'traktor-nml': ['traktor'],
+    usb: ['engine-dj', 'rekordbox']
+  }
+
+  return supported[format]?.includes(software) ?? false
 }

@@ -1,17 +1,37 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type { CueKind } from '@setforge/core'
 import type { CuePatch, LibraryPage, TrackDetail } from '../shared/ipc'
 import { analyzeTracks } from './analysis'
 import {
   addCuePoint,
+  addLibraryRoot,
+  addTrackToPlaylist,
   countTracks,
+  createPlaylist,
+  createPlaylistFolder,
   deleteCuePoint,
+  deletePlaylistFolder,
+  deletePlaylist,
+  exportM3U8,
+  exportRekordboxXML,
+  exportToUSB,
+  exportTraktorNML,
   getCuePoints,
+  getFolderTree,
+  getPlaylistFolders,
+  getPlaylistTracks,
+  getPlaylists,
   getStats,
   getTrack,
   getTrackDetail,
   getTracks,
-  updateCuePoint
+  removeTrackFromPlaylist,
+  setPlaylistFolder,
+  updateCuePoint,
+  updatePlaylist
 } from './db'
 import { importFolder } from './library'
 
@@ -39,12 +59,59 @@ export function registerIpcHandlers(): void {
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
+  ipcMain.handle(
+    'library:pick-file',
+    async (_event, title: unknown, extensions: unknown) => {
+      const filters =
+        Array.isArray(extensions) && extensions.length > 0
+          ? [
+              {
+                name: 'Archivos compatibles',
+                extensions: extensions.filter((value): value is string => typeof value === 'string')
+              }
+            ]
+          : undefined
+      const options = {
+        title: typeof title === 'string' ? title : 'Selecciona un archivo',
+        properties: ['openFile' as const],
+        filters
+      }
+      const window = BrowserWindow.getFocusedWindow()
+      const result = window
+        ? await dialog.showOpenDialog(window, options)
+        : await dialog.showOpenDialog(options)
+
+      return result.canceled ? null : (result.filePaths[0] ?? null)
+    }
+  )
+
+  ipcMain.handle('library:open-path', async (_event, target: unknown) => {
+    if (typeof target !== 'string' || target.trim() === '') {
+      throw new Error('Ruta inválida.')
+    }
+    await shell.openPath(target)
+  })
+
+  ipcMain.handle('library:reveal-path', async (_event, target: unknown) => {
+    if (typeof target !== 'string' || target.trim() === '') {
+      throw new Error('Ruta inválida.')
+    }
+    shell.showItemInFolder(target)
+  })
+
+  ipcMain.handle('app:open-logs', async () => {
+    const logs = app.getPath('logs')
+    mkdirSync(logs, { recursive: true })
+    await shell.openPath(logs)
+  })
+
   ipcMain.handle('library:import-folder', async (event, folderPath: unknown) => {
     if (typeof folderPath !== 'string' || folderPath.trim() === '') {
       throw new Error('Ruta de carpeta inválida.')
     }
 
     const sender = event.sender
+    addLibraryRoot(folderPath.trim())
     return importFolder(folderPath, (progress) => {
       if (!sender.isDestroyed()) {
         sender.send('library:import-progress', progress)
@@ -54,7 +121,13 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'library:get-tracks',
-    (_event, query: unknown, limit: unknown, offset: unknown): LibraryPage => {
+    (
+      _event,
+      query: unknown,
+      limit: unknown,
+      offset: unknown,
+      folderPath: unknown
+    ): LibraryPage => {
       const term = typeof query === 'string' ? query : ''
       const pageSize =
         typeof limit === 'number' && Number.isFinite(limit)
@@ -64,13 +137,25 @@ export function registerIpcHandlers(): void {
         typeof offset === 'number' && Number.isFinite(offset)
           ? Math.max(Math.trunc(offset), 0)
           : 0
+      const folder = typeof folderPath === 'string' && folderPath !== '' ? folderPath : null
 
       return {
-        tracks: getTracks(term, pageSize, start),
-        total: countTracks(term)
+        tracks: getTracks(term, pageSize, start, folder),
+        total: countTracks(term, folder)
       }
     }
   )
+
+  ipcMain.handle('library:get-folders', () => getFolderTree())
+
+  ipcMain.handle('library:create-folder', (_event, parentPath: unknown, name: unknown) => {
+    if (typeof parentPath !== 'string' || parentPath.trim() === '') throw new Error('Ruta inválida.')
+    if (typeof name !== 'string' || name.trim() === '') throw new Error('Nombre inválido.')
+    const target = join(parentPath.trim(), name.trim())
+    if (existsSync(target)) throw new Error('Ya existe una carpeta con ese nombre.')
+    mkdirSync(target, { recursive: false })
+    return { path: target }
+  })
 
   ipcMain.handle('library:get-stats', () => getStats())
 
@@ -141,4 +226,125 @@ export function registerIpcHandlers(): void {
     if (typeof id !== 'string') throw new Error('Cue inválido.')
     deleteCuePoint(id)
   })
+
+  ipcMain.handle('library:export-m3u8', (_event, ids: unknown) => {
+    const trackIds = parseTrackIds(ids)
+    if (!trackIds || trackIds.length === 0) {
+      return { format: 'm3u8', success: false, message: 'Selecciona al menos un track' }
+    }
+    return exportM3U8(trackIds)
+  })
+
+  ipcMain.handle('library:export-rekordbox-xml', (_event, ids: unknown) => {
+    const trackIds = parseTrackIds(ids)
+    if (!trackIds || trackIds.length === 0) {
+      return { format: 'rekordbox-xml', success: false, message: 'Selecciona al menos un track' }
+    }
+    return exportRekordboxXML(trackIds)
+  })
+
+  ipcMain.handle('library:export-traktor-nml', (_event, ids: unknown) => {
+    const trackIds = parseTrackIds(ids)
+    if (!trackIds || trackIds.length === 0) {
+      return { format: 'traktor-nml', success: false, message: 'Selecciona al menos un track' }
+    }
+    return exportTraktorNML(trackIds)
+  })
+
+  ipcMain.handle('library:export-usb', (_event, ids: unknown) => {
+    const trackIds = parseTrackIds(ids)
+    if (!trackIds || trackIds.length === 0) {
+      return { format: 'usb', success: false, message: 'Selecciona al menos un track' }
+    }
+    return exportToUSB(trackIds)
+  })
+
+  ipcMain.handle('playlists:list', () => getPlaylists())
+
+  ipcMain.handle('playlists:create', (_event, name: unknown, description: unknown) => {
+    if (typeof name !== 'string' || name.trim() === '') {
+      throw new Error('El nombre de la playlist es obligatorio.')
+    }
+    createPlaylist(
+      randomUUID(),
+      name.trim(),
+      typeof description === 'string' && description.trim() ? description.trim() : undefined
+    )
+    return getPlaylists()
+  })
+
+  ipcMain.handle('playlists:update', (_event, id: unknown, patch: unknown) => {
+    if (typeof id !== 'string') throw new Error('Playlist inválida.')
+    if (typeof patch !== 'object' || patch == null) throw new Error('Cambios inválidos.')
+
+    const input = patch as Record<string, unknown>
+    const clean: { name?: string; description?: string } = {}
+    if (typeof input.name === 'string' && input.name.trim()) clean.name = input.name.trim()
+    if (typeof input.description === 'string') clean.description = input.description
+
+    updatePlaylist(id, clean)
+    return getPlaylists()
+  })
+
+  ipcMain.handle('playlists:remove', (_event, id: unknown) => {
+    if (typeof id !== 'string') throw new Error('Playlist inválida.')
+    deletePlaylist(id)
+    return getPlaylists()
+  })
+
+  ipcMain.handle(
+    'playlists:add-track',
+    (_event, playlistId: unknown, trackId: unknown, position: unknown) => {
+      if (typeof playlistId !== 'string') throw new Error('Playlist inválida.')
+      if (typeof trackId !== 'string') throw new Error('Track inválido.')
+      addTrackToPlaylist(
+        playlistId,
+        trackId,
+        typeof position === 'number' && Number.isFinite(position) ? position : undefined
+      )
+      return getPlaylists()
+    }
+  )
+
+  ipcMain.handle(
+    'playlists:remove-track',
+    (_event, playlistId: unknown, trackId: unknown) => {
+      if (typeof playlistId !== 'string') throw new Error('Playlist inválida.')
+      if (typeof trackId !== 'string') throw new Error('Track inválido.')
+      removeTrackFromPlaylist(playlistId, trackId)
+      return getPlaylists()
+    }
+  )
+
+  ipcMain.handle('playlists:get-tracks', (_event, playlistId: unknown) => {
+    if (typeof playlistId !== 'string') throw new Error('Playlist inválida.')
+    return getPlaylistTracks(playlistId)
+  })
+
+  ipcMain.handle('playlist-folders:list', () => getPlaylistFolders())
+
+  ipcMain.handle('playlist-folders:create', (_event, name: unknown) => {
+    if (typeof name !== 'string' || name.trim() === '') {
+      throw new Error('El nombre de la carpeta es obligatorio.')
+    }
+    createPlaylistFolder(randomUUID(), name.trim())
+    return getPlaylistFolders()
+  })
+
+  ipcMain.handle('playlist-folders:remove', (_event, id: unknown) => {
+    if (typeof id !== 'string') throw new Error('Carpeta inválida.')
+    deletePlaylistFolder(id)
+    return getPlaylistFolders()
+  })
+
+  ipcMain.handle(
+    'playlists:set-folder',
+    (_event, playlistId: unknown, folderId: unknown) => {
+      if (typeof playlistId !== 'string') throw new Error('Playlist inválida.')
+      const target =
+        typeof folderId === 'string' && folderId.trim() !== '' ? folderId.trim() : null
+      setPlaylistFolder(playlistId, target)
+      return getPlaylists()
+    }
+  )
 }
