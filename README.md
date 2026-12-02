@@ -8,7 +8,7 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** Phase 2 — audio analysis, waveform, playback and cue points.
+**Status:** Phase 5 — Firebase cloud sync (in progress).
 
 ## What works today
 
@@ -39,6 +39,15 @@ SetForge ships its own analysis code — no Essentia or external analysis servic
 - Key detection uses Krumhansl-Schmuckler profiles; the result is also mapped
   to Camelot (8A, 12B, …) for harmonic mixing.
 - Beatless material reports no BPM instead of inventing one.
+
+### Cloud sync (Phase 5)
+
+SetForge syncs playlists and cue points per Firebase user, with a local-first
+SQLite outbox and a 60-second background worker. Track files stay local because
+their paths are device-specific.
+
+See [docs/FIREBASE_SETUP.md](docs/FIREBASE_SETUP.md) to create the Firebase
+project and configure `apps/desktop/.env`.
 
 Library data lives in the Electron user-data folder:
 
@@ -78,9 +87,9 @@ packages/
 - [x] Phase 0 — monorepo, Electron shell, design foundation
 - [x] Phase 1 — library import, SQLite, metadata and artwork
 - [x] Phase 2 — BPM/key/energy analysis, waveform, playback and cue points
-- [ ] Phase 3 — playlists, smart playlists, search and duplicates
-- [ ] Phase 4 — export to M3U, Rekordbox XML and Traktor NML
-- [ ] Phase 5 — Firebase auth and real-time sync
+- [x] Phase 3 — playlists, smart playlists, search and duplicates
+- [x] Phase 4 — export to M3U, Rekordbox XML and Traktor NML
+- [ ] Phase 5 — Firebase auth and real-time sync (outbox + worker done)
 - [ ] Phase 6 — advanced exports (Engine DJ, Serato, Pioneer USB)
 - [ ] Phase 7 — mobile app with offline library
 - [ ] Phase 8 — playlist matcher and polish

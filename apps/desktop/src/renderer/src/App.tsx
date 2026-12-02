@@ -659,6 +659,9 @@ export default function App(): ReactNode {
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null)
   const [cloudSyncResult, setCloudSyncResult] = useState<CloudSyncResult | null>(null)
   const [cloudProgress, setCloudProgress] = useState<CloudSyncProgress | null>(null)
+  const [cloudEmail, setCloudEmail] = useState('')
+  const [cloudPassword, setCloudPassword] = useState('')
+  const [cloudAuthBusy, setCloudAuthBusy] = useState(false)
 
   const handleCreatePlaylist = async (rawName: string): Promise<boolean> => {
     const name = rawName.trim()
@@ -977,17 +980,6 @@ export default function App(): ReactNode {
                   : 'Sincronizar ahora'}
               </button>
               <button
-                className="btn btn-ghost"
-                type="button"
-                onClick={() => {
-                  void window.api.cloud.signOut().catch(() => {
-                    setToast({ id: Date.now(), kind: 'error', message: 'No se pudo cerrar la sesión en la nube.' })
-                  })
-                }}
-              >
-                Cerrar sesión
-              </button>
-              <button
                 className={`btn ${cloudStatus?.autoSync ? 'btn-primary' : 'btn-ghost'}`}
                 type="button"
                 onClick={() => void handleCloudAutoSync(!(cloudStatus?.autoSync ?? false))}
@@ -995,6 +987,47 @@ export default function App(): ReactNode {
                 {cloudStatus?.autoSync ? 'Auto-sync activo (60 s)' : 'Activar auto-sync (60 s)'}
               </button>
             </div>
+            {cloudUserId ? (
+              <div className="settings-actions">
+                <button
+                  className="btn btn-ghost"
+                  type="button"
+                  onClick={() => void handleCloudSignOut()}
+                >
+                  Cerrar sesión
+                </button>
+              </div>
+            ) : (
+              <div className="settings-actions">
+                <input
+                  className="settings-input"
+                  type="email"
+                  placeholder="Correo electrónico"
+                  value={cloudEmail}
+                  onChange={(event) => setCloudEmail(event.target.value)}
+                />
+                <input
+                  className="settings-input"
+                  type="password"
+                  placeholder="Contraseña"
+                  value={cloudPassword}
+                  onChange={(event) => setCloudPassword(event.target.value)}
+                />
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  disabled={cloudAuthBusy || !cloudEmail.trim() || !cloudPassword}
+                  onClick={() => void handleCloudLogin()}
+                >
+                  {cloudAuthBusy ? 'Iniciando…' : 'Iniciar sesión'}
+                </button>
+              </div>
+            )}
+            {!cloudStatus?.config?.apiKey ? (
+              <p className="empty-hint">
+                Configura Firebase en <code>apps/desktop/.env</code> para activar la nube.
+              </p>
+            ) : null}
             {cloudSyncResult ? (
               <p className="empty-hint">
                 Sincronización completada: {cloudSyncResult.pulled} cambios leídos ·{' '}
@@ -1044,11 +1077,36 @@ export default function App(): ReactNode {
   }, [])
 
   const handleCloudSignIn = useCallback(async (email: string, password: string): Promise<void> => {
-    const result = await window.api.cloud.signIn(email, password)
-    const status = await window.api.cloud.status()
-    setCloudStatus(status)
-    setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${result.userId}).` })
+    try {
+      const result = await window.api.cloud.signIn(email, password)
+      setCloudStatus(await window.api.cloud.status())
+      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${result.userId}).` })
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo iniciar sesión en la nube.'
+      })
+    }
   }, [])
+
+  const handleCloudLogin = useCallback(async (): Promise<void> => {
+    setCloudAuthBusy(true)
+    try {
+      const result = await window.api.cloud.signIn(cloudEmail.trim(), cloudPassword)
+      setCloudStatus(await window.api.cloud.status())
+      setCloudPassword('')
+      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${result.userId}).` })
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo iniciar sesión en la nube.'
+      })
+    } finally {
+      setCloudAuthBusy(false)
+    }
+  }, [cloudEmail, cloudPassword])
 
   const handleCloudSignOut = useCallback(async (): Promise<void> => {
     await window.api.cloud.signOut()

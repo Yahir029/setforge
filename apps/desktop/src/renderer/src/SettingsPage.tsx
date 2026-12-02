@@ -270,6 +270,7 @@ export default function SettingsPage({
   const [section, setSection] = useState<SettingsSection>('account')
   const [settings, setSettings] = useState<SettingsState>(loadSettings)
   const [showMoreStats, setShowMoreStats] = useState(false)
+  const [cloudPassword, setCloudPassword] = useState('')
 
   const patch = (values: Partial<SettingsState>): void => {
     setSettings((previous) => {
@@ -534,17 +535,33 @@ export default function SettingsPage({
     <div className="settings-section">
       <div className="settings-panel">
         <h3>Nube</h3>
-        <p className="settings-lead">La sincronización entre equipos y móvil llega en la Fase 5.</p>
+        <p className="settings-lead">
+          Sincroniza playlists y cues entre equipos con Firebase. Las credenciales se configuran en
+          <code> apps/desktop/.env</code>.
+        </p>
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <strong>Contraseña de la nube</strong>
+          </div>
+          <input
+            className="settings-input"
+            type="password"
+            placeholder="Contraseña"
+            value={cloudPassword}
+            onChange={(event) => setCloudPassword(event.target.value)}
+          />
+        </div>
         <div className="settings-callout">
-          <strong>Tu prueba de SetForge:GOLD ha finalizado.</strong>
-          <p>Activa un plan para sincronizar tu biblioteca, cues y playlists en la nube.</p>
+          <strong>Sesión en la nube</strong>
+          <p>Usa el correo de la sección Cuenta y tu contraseña de Firebase.</p>
           <div className="settings-actions">
             <button
               className="btn btn-primary"
               type="button"
-              onClick={() => onCloudSignIn?.(settings.email, 'setforge-cloud-password')}
+              disabled={!settings.email.trim() || !cloudPassword}
+              onClick={() => onCloudSignIn?.(settings.email.trim(), cloudPassword)}
             >
-              Actualizar a SetForge:GOLD
+              Iniciar sesión
             </button>
             <button className="btn btn-primary" type="button" onClick={() => onCloudSyncNow?.()}>
               Sincronizar ahora
@@ -558,10 +575,10 @@ export default function SettingsPage({
           </div>
         </div>
         <div className="settings-pending">
-          <span className="settings-chip">Pendiente</span>
+          <span className="settings-chip">Sincronización</span>
           <p>
-            Estado de sincronización, dispositivos conectados y resolución de conflictos se
-            habilitarán cuando Firebase esté integrado.
+            Playlists y cue points se sincronizan por usuario. Los archivos de audio permanecen
+            locales en cada equipo.
           </p>
         </div>
       </div>

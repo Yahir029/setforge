@@ -80,6 +80,7 @@ class CloudSyncService {
     if (!adapter) throw new Error('Cloud sync no inicializado.')
     const userId = await adapter.signIn(email, password)
     this.userId = userId
+    this.emit()
     return { userId }
   }
 
@@ -88,6 +89,7 @@ class CloudSyncService {
     if (!adapter) throw new Error('Cloud sync no inicializado.')
     await adapter.signOut()
     this.userId = null
+    this.emit()
   }
 
   startAutoSync(intervalMs: number): void {
@@ -111,6 +113,7 @@ class CloudSyncService {
   }
 
   async pull(timeoutMs = 8000): Promise<SyncChange[]> {
+    if (!this.userId) return []
     const adapter = this.requireAdapter()
     if (!adapter) return []
     return new Promise<SyncChange[]>((resolve) => {
@@ -132,6 +135,7 @@ class CloudSyncService {
   }
 
   async pushPending(): Promise<number> {
+    if (!this.userId) return 0
     const adapter = this.requireAdapter()
     if (!adapter) return 0
 
@@ -166,6 +170,12 @@ class CloudSyncService {
       if (!this.config?.apiKey) {
         // Without Firebase credentials the app stays local-first.
         this.statusValue = 'offline'
+        result.durationMs = Date.now() - startedAt
+        return result
+      }
+      if (!this.userId) {
+        // Credentials exist but the user has not signed in yet.
+        this.statusValue = 'local'
         result.durationMs = Date.now() - startedAt
         return result
       }
@@ -226,7 +236,9 @@ class CloudSyncService {
 
   private requireAdapter(): FirebaseSyncAdapter | null {
     if (!this.adapter) {
-      throw new Error('Cloud sync no inicializado.')
+      throw new Error(
+        'La nube no está configurada. Añade tus credenciales de Firebase en apps/desktop/.env y reinicia SetForge.'
+      )
     }
     return this.adapter
   }

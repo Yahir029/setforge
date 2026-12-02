@@ -1,10 +1,11 @@
-import { initializeApp, type FirebaseApp } from 'firebase/app'
+import { getApps, initializeApp, type FirebaseApp } from 'firebase/app'
 import {
   collection,
   doc,
   getFirestore,
   onSnapshot,
   writeBatch,
+  type CollectionReference,
   type Firestore,
   type Unsubscribe
 } from 'firebase/firestore'
@@ -54,7 +55,6 @@ export interface FirebaseSyncConfig {
   appId: string
 }
 
-const SYNC_COLLECTION = 'sync'
 const SYNC_BATCH_LIMIT = 500
 
 /**
@@ -74,6 +74,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   private listeners = new Set<(changes: SyncChange[]) => void>()
   private statusValue: SyncStatus = 'idle'
   private unsubscribe: Unsubscribe | null = null
+  private uid: string | null = null
   private readonly config: FirebaseSyncConfig
 
   constructor(config: FirebaseSyncConfig) {
@@ -81,17 +82,21 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async start(): Promise<void> {
-    this.app = initializeApp(
-      {
-        apiKey: this.config.apiKey,
-        authDomain: this.config.authDomain,
-        projectId: this.config.projectId,
-        appId: this.config.appId
-      },
-      'setforge-sync'
-    )
+    const existing = getApps().find((app) => app.name === 'setforge-sync')
+    this.app =
+      existing ??
+      initializeApp(
+        {
+          apiKey: this.config.apiKey,
+          authDomain: this.config.authDomain,
+          projectId: this.config.projectId,
+          appId: this.config.appId
+        },
+        'setforge-sync'
+      )
     this.db = getFirestore(this.app)
     this.auth = getAuth(this.app)
+    this.uid = this.auth.currentUser?.uid ?? null
     this.statusValue = 'idle'
   }
 
@@ -99,15 +104,22 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     this.unsubscribe?.()
     this.unsubscribe = null
     this.listeners.clear()
+    this.uid = null
     this.statusValue = 'idle'
   }
 
+  private syncCollection(): CollectionReference | null {
+    if (!this.db || !this.uid) return null
+    return collection(this.db, 'users', this.uid, 'sync')
+  }
+
   async push(changes: SyncChange[]): Promise<void> {
-    if (!this.db) throw new Error('Firebase no inicializado.')
-    const batch = writeBatch(this.db)
+    const target = this.syncCollection()
+    if (!target) throw new Error('Inicia sesión para sincronizar.')
+    const batch = writeBatch(this.db as Firestore)
     const pending = changes.slice(0, SYNC_BATCH_LIMIT)
     for (const change of pending) {
-      const ref = doc(this.db, SYNC_COLLECTION, `${change.entity}:${change.id}`)
+      const ref = doc(target, `${change.entity}:${change.id}`)
       if (change.operation === 'delete') {
         batch.delete(ref)
       } else {
@@ -128,10 +140,11 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   subscribe(listener: (changes: SyncChange[]) => void): () => void {
-    if (!this.db) {
+    const target = this.syncCollection()
+    if (!target) {
       return () => undefined
     }
-    this.unsubscribe = onSnapshot(collection(this.db, SYNC_COLLECTION), (snapshot) => {
+    this.unsubscribe = onSnapshot(target, (snapshot) => {
       const changes: SyncChange[] = []
       snapshot.forEach((document) => {
         const data = document.data() as Record<string, unknown>
@@ -156,10 +169,12 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   async signIn(email: string, password: string): Promise<string> {
     if (!this.auth) throw new Error('Firebase no inicializado.')
     const credential = await signInWithEmailAndPassword(this.auth, email, password)
+    this.uid = credential.user.uid
     return credential.user.uid
   }
 
   async signOut(): Promise<void> {
+    this.uid = null
     if (!this.auth) return
     await signOut(this.auth)
   }

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import { APP_ID, APP_NAME } from '@setforge/core'
 import { cloudSync } from './cloud'
+import { hasFirebaseCredentials, loadFirebaseConfig } from './cloudConfig'
 import { closeDb, getDb } from './db'
 import { registerIpcHandlers } from './ipc'
 import { registerMediaProtocol } from './media'
@@ -64,22 +65,19 @@ app.whenReady().then(() => {
   registerMediaProtocol()
   registerIpcHandlers()
 
-  void cloudSync
-    .start({
-      apiKey: process.env['FIREBASE_API_KEY'] ?? '',
-      authDomain: process.env['FIREBASE_AUTH_DOMAIN'] ?? '',
-      projectId: process.env['FIREBASE_PROJECT_ID'] ?? '',
-      appId: process.env['FIREBASE_APP_ID'] ?? ''
-    })
-    .then(() => {
-      // Only poll Firestore when the build actually has credentials.
-      if (process.env['FIREBASE_API_KEY']) {
+  const firebaseConfig = loadFirebaseConfig()
+
+  if (hasFirebaseCredentials(firebaseConfig)) {
+    void cloudSync
+      .start(firebaseConfig)
+      .then(() => {
         cloudSync.startAutoSync(60_000)
-      }
-    })
-    .catch(() => {
-      // Cloud sync starts lazily; local-first behavior must not block the app.
-    })
+      })
+      .catch((error) => {
+        // Cloud sync starts lazily; local-first behavior must not block the app.
+        console.error('Cloud sync no disponible:', error)
+      })
+  }
 
   if (process.platform !== 'darwin') {
     Menu.setApplicationMenu(null)
