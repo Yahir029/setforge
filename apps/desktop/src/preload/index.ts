@@ -73,6 +73,8 @@ const cloud: CloudApi = {
   syncNow: () => ipcRenderer.invoke('cloud:sync'),
   signIn: (email, password) => ipcRenderer.invoke('cloud:sign-in', email, password),
   signOut: () => ipcRenderer.invoke('cloud:sign-out'),
+  startAutoSync: (intervalMs) => ipcRenderer.invoke('cloud:start-auto-sync', intervalMs),
+  stopAutoSync: () => ipcRenderer.invoke('cloud:stop-auto-sync'),
   onSyncProgress: (listener) =>
     subscribe<CloudSyncProgress>('cloud:sync-progress', listener)
 }

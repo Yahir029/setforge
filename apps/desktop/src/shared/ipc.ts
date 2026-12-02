@@ -134,6 +134,7 @@ export interface CloudStatus {
   config: FirebaseSyncConfig | null
   lastSyncAt: string | null
   userId: string | null
+  autoSync: boolean
 }
 
 export interface CloudSyncResult {
@@ -154,5 +155,7 @@ export interface CloudApi {
   syncNow(): Promise<CloudSyncResult>
   signIn(email: string, password: string): Promise<{ userId: string }>
   signOut(): Promise<void>
+  startAutoSync(intervalMs?: number): Promise<CloudStatus>
+  stopAutoSync(): Promise<CloudStatus>
   onSyncProgress(listener: (progress: CloudSyncProgress) => void): () => void
 }

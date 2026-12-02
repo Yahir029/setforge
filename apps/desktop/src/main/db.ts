@@ -14,6 +14,8 @@ import type {
 } from '@setforge/core'
 import type { LibraryFolder } from '../shared/ipc'
 
+const DEVICE_ID = process.env['SETFORGE_DEVICE_ID'] ?? randomUUID()
+
 let database: DatabaseSync | null = null
 
 const TRACK_COLUMNS = `
@@ -192,6 +194,29 @@ function migrate(db: DatabaseSync): void {
       CREATE TABLE IF NOT EXISTS library_roots (path TEXT PRIMARY KEY);
 
       PRAGMA user_version = 5;
+
+      COMMIT;
+    `)
+  }
+
+  if (version < 6) {
+    db.exec(`
+      BEGIN;
+
+      CREATE TABLE IF NOT EXISTS sync_outbox (
+        id TEXT PRIMARY KEY,
+        entity TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        data TEXT,
+        updated_at TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        revision INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_outbox_entity ON sync_outbox(entity, entity_id);
+
+      PRAGMA user_version = 6;
 
       COMMIT;
     `)
@@ -855,4 +880,114 @@ export function exportToUSB(trackIds: string[]): ExportResult {
     message: 'Preparación de exportación a USB en desarrollo (Fase 5)',
     errors: ['Funcionalidad pendiente para una futura release'],
   }
+}
+
+export function addSyncOutbox(entity: string, operation: string, entityId: string, data: unknown, revision: number): void {
+  const db = getDb()
+  const updatedAt = new Date().toISOString()
+  db.prepare(
+    'INSERT OR REPLACE INTO sync_outbox (id, entity, operation, entity_id, data, updated_at, device_id, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(randomUUID(), entity, operation, entityId, data == null ? null : JSON.stringify(data), updatedAt, DEVICE_ID, revision)
+}
+
+export function getPendingSync(limit = 500): Array<{ id: string; entity: string; operation: string; entityId: string; data: unknown; updatedAt: string; deviceId: string; revision: number }> {
+  const db = getDb()
+  return db.prepare(
+    'SELECT id, entity, operation, entity_id, data, updated_at, device_id, revision FROM sync_outbox ORDER BY updated_at ASC LIMIT ?'
+  ).all(limit) as Array<{
+    id: string
+    entity: string
+    operation: string
+    entityId: string
+    data: unknown
+    updatedAt: string
+    deviceId: string
+    revision: number
+  }>
+}
+
+export function clearSyncOutbox(ids: string[]): void {
+  const db = getDb()
+  if (ids.length === 0) return
+  const placeholders = ids.map(() => '?').join(',')
+  db.prepare(`DELETE FROM sync_outbox WHERE id IN (${placeholders})`).run(...ids)
+}
+
+
+export interface PlaylistSyncSnapshot {
+  id: string
+  name: string
+  description: string | null
+  folderId: string | null
+  tracks: Array<{ trackId: string; position: number }>
+  updatedAt: string
+}
+
+export function getDeviceId(): string {
+  return DEVICE_ID
+}
+
+export function getPlaylistSnapshot(id: string): PlaylistSyncSnapshot | null {
+  const row = getDb()
+    .prepare(
+      `SELECT id, name, description, folder_id AS folderId, updated_at AS updatedAt
+       FROM playlists WHERE id = ?`
+    )
+    .get(id) as
+    | { id: string; name: string; description: string | null; folderId: string | null; updatedAt: string }
+    | undefined
+  if (!row) return null
+
+  const tracks = getDb()
+    .prepare(
+      `SELECT track_id AS trackId, position FROM playlist_tracks
+       WHERE playlist_id = ? ORDER BY position ASC`
+    )
+    .all(id) as unknown as Array<{ trackId: string; position: number }>
+
+  return { ...row, tracks }
+}
+
+export function applyRemotePlaylist(snapshot: PlaylistSyncSnapshot): void {
+  const db = getDb()
+  const exists = db.prepare('SELECT 1 FROM playlists WHERE id = ?').get(snapshot.id)
+
+  if (!exists) {
+    createPlaylist(snapshot.id, snapshot.name, snapshot.description ?? undefined)
+  } else {
+    updatePlaylist(snapshot.id, {
+      name: snapshot.name,
+      ...(snapshot.description != null ? { description: snapshot.description } : {})
+    })
+  }
+
+  setPlaylistFolder(snapshot.id, snapshot.folderId ?? null)
+  db.prepare('DELETE FROM playlist_tracks WHERE playlist_id = ?').run(snapshot.id)
+
+  const insert = db.prepare(
+    'INSERT OR REPLACE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)'
+  )
+  for (const track of snapshot.tracks) {
+    // Remote playlists may reference tracks that are not present on this device.
+    const known = db.prepare('SELECT 1 FROM tracks WHERE id = ?').get(track.trackId)
+    if (known) insert.run(snapshot.id, track.trackId, track.position)
+  }
+}
+
+export function upsertCueFromRemote(cue: {
+  id: string
+  trackId: string
+  kind: CueKind
+  position: number
+  label?: string | null
+  color?: string | null
+}): void {
+  const db = getDb()
+  const known = db.prepare('SELECT 1 FROM tracks WHERE id = ?').get(cue.trackId)
+  if (!known) return
+
+  db.prepare(
+    `INSERT OR REPLACE INTO cue_points (id, track_id, kind, position, label, color)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(cue.id, cue.trackId, cue.kind, cue.position, cue.label ?? null, cue.color ?? null)
 }

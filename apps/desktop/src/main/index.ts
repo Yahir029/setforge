@@ -71,6 +71,12 @@ app.whenReady().then(() => {
       projectId: process.env['FIREBASE_PROJECT_ID'] ?? '',
       appId: process.env['FIREBASE_APP_ID'] ?? ''
     })
+    .then(() => {
+      // Only poll Firestore when the build actually has credentials.
+      if (process.env['FIREBASE_API_KEY']) {
+        cloudSync.startAutoSync(60_000)
+      }
+    })
     .catch(() => {
       // Cloud sync starts lazily; local-first behavior must not block the app.
     })

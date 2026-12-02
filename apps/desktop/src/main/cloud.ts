@@ -1,6 +1,25 @@
 import type { FirebaseSyncConfig, SyncChange } from '@setforge/sync'
 import { FirebaseSyncAdapter } from '@setforge/sync'
 import type { SyncState } from '@setforge/core'
+import {
+  applyRemotePlaylist,
+  clearSyncOutbox,
+  deleteCuePoint,
+  deletePlaylist,
+  getDeviceId,
+  getPendingSync,
+  upsertCueFromRemote,
+  type PlaylistSyncSnapshot
+} from './db'
+
+function parseOutboxData(raw: unknown): unknown {
+  if (typeof raw !== 'string') return raw
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+}
 
 export type CloudBackend = 'firebase'
 
@@ -10,6 +29,7 @@ export interface CloudSyncState {
   config: FirebaseSyncConfig | null
   lastSyncAt: string | null
   userId: string | null
+  autoSync: boolean
 }
 
 export interface CloudSyncResult {
@@ -30,6 +50,7 @@ class CloudSyncService {
   private adapter: FirebaseSyncAdapter | null = null
   private listeners = new Set<CloudStatusListener>()
   private statusValue: SyncState = 'local'
+  private autoSyncInterval: NodeJS.Timeout | null = null
   private lastSyncAt: string | null = null
   private config: FirebaseSyncConfig | null = null
   private userId: string | null = null
@@ -45,6 +66,7 @@ class CloudSyncService {
   }
 
   async stop(): Promise<void> {
+    this.stopAutoSync()
     this.adapter?.stop()
     this.adapter = null
     this.statusValue = 'local'
@@ -68,22 +90,66 @@ class CloudSyncService {
     this.userId = null
   }
 
-  async pull(): Promise<SyncChange[]> {
+  startAutoSync(intervalMs: number): void {
+    if (this.autoSyncInterval) clearInterval(this.autoSyncInterval)
+    this.autoSyncInterval = setInterval(async () => {
+      try {
+        if (!this.adapter) return
+        await this.syncNow()
+        this.emit()
+      } catch {
+        // Errores silenciosos para no romper el loop
+      }
+    }, intervalMs)
+  }
+
+  stopAutoSync(): void {
+    if (this.autoSyncInterval) {
+      clearInterval(this.autoSyncInterval)
+      this.autoSyncInterval = null
+    }
+  }
+
+  async pull(timeoutMs = 8000): Promise<SyncChange[]> {
     const adapter = this.requireAdapter()
     if (!adapter) return []
     return new Promise<SyncChange[]>((resolve) => {
-      const unsubscribe = adapter.subscribe((changes) => {
-        unsubscribe()
+      let settled = false
+      let timer: NodeJS.Timeout | null = null
+      let unsubscribe: (() => void) | null = null
+
+      const finish = (changes: SyncChange[]): void => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        unsubscribe?.()
         resolve(changes)
-      })
+      }
+
+      unsubscribe = adapter.subscribe(finish)
+      timer = setTimeout(() => finish([]), timeoutMs)
     })
   }
 
   async pushPending(): Promise<number> {
     const adapter = this.requireAdapter()
     if (!adapter) return 0
-    const changes: Parameters<typeof adapter.push>[0] = []
+
+    const rows = getPendingSync(500)
+    if (rows.length === 0) return 0
+
+    const changes: SyncChange[] = rows.map((row) => ({
+      entity: row.entity as SyncChange['entity'],
+      operation: row.operation as SyncChange['operation'],
+      id: row.entityId,
+      data: parseOutboxData(row.data),
+      updatedAt: row.updatedAt,
+      deviceId: row.deviceId,
+      revision: row.revision
+    }))
+
     await adapter.push(changes)
+    clearSyncOutbox(rows.map((row) => row.id))
     return changes.length
   }
 
@@ -97,12 +163,16 @@ class CloudSyncService {
     this.emit()
     const result: CloudSyncResult = { pushed: 0, pulled: 0, durationMs: 0 }
     try {
-      if (this.config?.apiKey) {
-        const changes = await this.pull()
-        result.pulled = changes.length
+      if (!this.config?.apiKey) {
+        // Without Firebase credentials the app stays local-first.
+        this.statusValue = 'offline'
+        result.durationMs = Date.now() - startedAt
+        return result
       }
-      await this.pushPending()
-      result.pushed = 0
+      const changes = await this.pull()
+      result.pulled = changes.length
+      this.applyRemoteChanges(changes)
+      result.pushed = await this.pushPending()
       this.lastSyncAt = new Date().toISOString()
       this.statusValue = 'synced'
       result.durationMs = Date.now() - startedAt
@@ -122,7 +192,8 @@ class CloudSyncService {
       status: this.statusValue,
       config: this.config,
       lastSyncAt: this.lastSyncAt,
-      userId: this.userId
+      userId: this.userId,
+      autoSync: this.autoSyncInterval !== null
     }
   }
 
@@ -130,6 +201,26 @@ class CloudSyncService {
     this.listeners.add(listener)
     return () => {
       this.listeners.delete(listener)
+    }
+  }
+
+  private applyRemoteChanges(changes: SyncChange[]): void {
+    const deviceId = getDeviceId()
+    for (const change of changes) {
+      if (change.deviceId === deviceId) continue
+      if (change.entity === 'playlist') {
+        if (change.operation === 'delete') {
+          deletePlaylist(change.id)
+        } else if (change.data) {
+          applyRemotePlaylist(change.data as PlaylistSyncSnapshot)
+        }
+      } else if (change.entity === 'cuePoint') {
+        if (change.operation === 'delete') {
+          deleteCuePoint(change.id)
+        } else if (change.data) {
+          upsertCueFromRemote(change.data as Parameters<typeof upsertCueFromRemote>[0])
+        }
+      }
     }
   }
 

@@ -987,6 +987,13 @@ export default function App(): ReactNode {
               >
                 Cerrar sesión
               </button>
+              <button
+                className={`btn ${cloudStatus?.autoSync ? 'btn-primary' : 'btn-ghost'}`}
+                type="button"
+                onClick={() => void handleCloudAutoSync(!(cloudStatus?.autoSync ?? false))}
+              >
+                {cloudStatus?.autoSync ? 'Auto-sync activo (60 s)' : 'Activar auto-sync (60 s)'}
+              </button>
             </div>
             {cloudSyncResult ? (
               <p className="empty-hint">
@@ -1029,6 +1036,11 @@ export default function App(): ReactNode {
     const result = await window.api.cloud.syncNow()
     setCloudSyncResult(result)
     setCloudProgress({ phase: 'done', pushed: result.pushed, pulled: result.pulled })
+    try {
+      setCloudStatus(await window.api.cloud.status())
+    } catch {
+      // Keep the previous status if the cloud bridge is unavailable.
+    }
   }, [])
 
   const handleCloudSignIn = useCallback(async (email: string, password: string): Promise<void> => {
@@ -1043,6 +1055,20 @@ export default function App(): ReactNode {
     const status = await window.api.cloud.status()
     setCloudStatus(status)
     setToast({ id: Date.now(), kind: 'success', message: 'Sesión cerrada en la nube.' })
+  }, [])
+
+  const handleCloudAutoSync = useCallback(async (enabled: boolean): Promise<void> => {
+    const status = enabled
+      ? await window.api.cloud.startAutoSync(60_000)
+      : await window.api.cloud.stopAutoSync()
+    setCloudStatus(status)
+    setToast({
+      id: Date.now(),
+      kind: 'success',
+      message: enabled
+        ? 'Sincronización automática activada (cada 60 s).'
+        : 'Sincronización automática desactivada.'
+    })
   }, [])
 
   useEffect(() => {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import type { CueKind } from '@setforge/core'
+import type { CueKind, CuePoint } from '@setforge/core'
 import type {
   CloudStatus,
   CuePatch,
@@ -16,6 +16,7 @@ import { cloudSync } from './cloud'
 import {
   addCuePoint,
   addLibraryRoot,
+  addSyncOutbox,
   addTrackToPlaylist,
   countTracks,
   createPlaylist,
@@ -30,6 +31,7 @@ import {
   getCuePoints,
   getFolderTree,
   getPlaylistFolders,
+  getPlaylistSnapshot,
   getPlaylistTracks,
   getPlaylists,
   getStats,
@@ -54,6 +56,20 @@ function parsePosition(value: unknown): number {
     throw new Error('Posición inválida.')
   }
   return value
+}
+
+/**
+ * Mirror local mutations into the sync outbox. Remote changes are applied
+ * directly through the db helpers, so they never loop back into the outbox.
+ */
+function queuePlaylistSync(id: string): void {
+  const snapshot = getPlaylistSnapshot(id)
+  if (!snapshot) return
+  addSyncOutbox('playlist', 'upsert', id, snapshot, Date.now())
+}
+
+function queueCueSync(operation: 'upsert' | 'delete', id: string, cue?: CuePoint): void {
+  addSyncOutbox('cuePoint', operation, id, cue ?? null, Date.now())
 }
 
 export function registerIpcHandlers(): void {
@@ -204,12 +220,14 @@ export function registerIpcHandlers(): void {
       if (typeof trackId !== 'string') throw new Error('Track inválido.')
       if (!getTrack(trackId)) throw new Error('El track ya no existe en la biblioteca.')
 
-      return addCuePoint(
+      const cue = addCuePoint(
         trackId,
         parsePosition(position),
         typeof label === 'string' && label.trim() ? label.trim() : undefined,
         typeof color === 'string' ? color : undefined
       )
+      queueCueSync('upsert', cue.id, cue)
+      return cue
     }
   )
 
@@ -227,12 +245,14 @@ export function registerIpcHandlers(): void {
 
     const updated = updateCuePoint(id, clean)
     if (!updated) throw new Error('El cue ya no existe.')
+    queueCueSync('upsert', updated.id, updated)
     return updated
   })
 
   ipcMain.handle('library:delete-cue', (_event, id: unknown) => {
     if (typeof id !== 'string') throw new Error('Cue inválido.')
     deleteCuePoint(id)
+    queueCueSync('delete', id)
   })
 
   ipcMain.handle('library:export-m3u8', (_event, ids: unknown) => {
@@ -273,11 +293,13 @@ export function registerIpcHandlers(): void {
     if (typeof name !== 'string' || name.trim() === '') {
       throw new Error('El nombre de la playlist es obligatorio.')
     }
+    const id = randomUUID()
     createPlaylist(
-      randomUUID(),
+      id,
       name.trim(),
       typeof description === 'string' && description.trim() ? description.trim() : undefined
     )
+    queuePlaylistSync(id)
     return getPlaylists()
   })
 
@@ -291,12 +313,14 @@ export function registerIpcHandlers(): void {
     if (typeof input.description === 'string') clean.description = input.description
 
     updatePlaylist(id, clean)
+    queuePlaylistSync(id)
     return getPlaylists()
   })
 
   ipcMain.handle('playlists:remove', (_event, id: unknown) => {
     if (typeof id !== 'string') throw new Error('Playlist inválida.')
     deletePlaylist(id)
+    addSyncOutbox('playlist', 'delete', id, null, Date.now())
     return getPlaylists()
   })
 
@@ -310,6 +334,7 @@ export function registerIpcHandlers(): void {
         trackId,
         typeof position === 'number' && Number.isFinite(position) ? position : undefined
       )
+      queuePlaylistSync(playlistId)
       return getPlaylists()
     }
   )
@@ -320,6 +345,7 @@ export function registerIpcHandlers(): void {
       if (typeof playlistId !== 'string') throw new Error('Playlist inválida.')
       if (typeof trackId !== 'string') throw new Error('Track inválido.')
       removeTrackFromPlaylist(playlistId, trackId)
+      queuePlaylistSync(playlistId)
       return getPlaylists()
     }
   )
@@ -352,6 +378,7 @@ export function registerIpcHandlers(): void {
       const target =
         typeof folderId === 'string' && folderId.trim() !== '' ? folderId.trim() : null
       setPlaylistFolder(playlistId, target)
+      queuePlaylistSync(playlistId)
       return getPlaylists()
     }
   )
@@ -395,6 +422,20 @@ export function registerIpcHandlers(): void {
       projectId: cloudConfig.projectId ?? '',
       appId: cloudConfig.appId ?? ''
     })
+    return cloudSync.status()
+  })
+
+  ipcMain.handle('cloud:start-auto-sync', async (_event, intervalMs: unknown) => {
+    const interval =
+      typeof intervalMs === 'number' && Number.isFinite(intervalMs) && intervalMs >= 10_000
+        ? intervalMs
+        : 60_000
+    cloudSync.startAutoSync(interval)
+    return cloudSync.status()
+  })
+
+  ipcMain.handle('cloud:stop-auto-sync', async () => {
+    cloudSync.stopAutoSync()
     return cloudSync.status()
   })
 }
