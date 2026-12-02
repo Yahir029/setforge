@@ -134,6 +134,7 @@ export interface CloudStatus {
   config: FirebaseSyncConfig | null
   lastSyncAt: string | null
   userId: string | null
+  displayName: string | null
   autoSync: boolean
 }
 

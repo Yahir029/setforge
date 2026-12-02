@@ -151,6 +151,9 @@ Notas:
    equipo (o borra la playlist local, crea otra y sincroniza) y pulsa
    **Sincronizar ahora**: las playlists y cues remotos se aplican en SQLite.
 
+> Tras iniciar sesión la app muestra el **display name** reportado por Firebase
+> (o Google); si no existe, muestra el UID como identificador.
+
 ### Sincronización automática
 
 El botón **Activar auto-sync (60 s)** lanza el worker que sincroniza cada
@@ -182,6 +185,7 @@ se inicia solo al arrancar la app.
 | El estado sigue en `local` | Hay credenciales pero no has iniciado sesión. |
 | Sincroniza pero no aparecen documentos | El outbox estaba vacío: crea o edita una playlist/cue antes de sincronizar. |
 | `Firebase no inicializado` | La app arrancó antes de cargar la configuración; reinicia. |
+| El selector de cuentas de Google muestra "Selecciona una cuenta" / "Ir a project-" | Es la pantalla normal del account chooser / consentimiento. El usuario solo tiene que elegir la cuenta y dar acceso. Si Google pide autorización, completa el consentimiento; si está en Testing, añade el email de prueba en *OAuth consent screen → Test users*. |
 
 ## 10. Límites del plan gratuito
 

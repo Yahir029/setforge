@@ -29,6 +29,7 @@ export interface CloudSyncState {
   config: FirebaseSyncConfig | null
   lastSyncAt: string | null
   userId: string | null
+  displayName: string | null
   autoSync: boolean
 }
 
@@ -54,7 +55,12 @@ class CloudSyncService {
   private lastSyncAt: string | null = null
   private config: FirebaseSyncConfig | null = null
   private userId: string | null = null
+  private displayNameValue: string | null = null
   private syncInFlight = false
+
+  get displayName(): string | null {
+    return this.displayNameValue
+  }
 
   async start(config: FirebaseSyncConfig): Promise<void> {
     this.stop()
@@ -72,6 +78,7 @@ class CloudSyncService {
     this.statusValue = 'local'
     this.lastSyncAt = null
     this.userId = null
+    this.displayNameValue = null
     this.syncInFlight = false
   }
 
@@ -80,6 +87,7 @@ class CloudSyncService {
     if (!adapter) throw new Error('Cloud sync no inicializado.')
     const userId = await adapter.signIn(email, password)
     this.userId = userId
+    this.displayNameValue = adapter.displayName
     this.emit()
     return { userId }
   }
@@ -89,6 +97,7 @@ class CloudSyncService {
     if (!adapter) throw new Error('Cloud sync no inicializado.')
     const userId = await adapter.signInWithGoogle(idToken)
     this.userId = userId
+    this.displayNameValue = adapter.displayName
     this.emit()
     return { userId }
   }
@@ -98,6 +107,7 @@ class CloudSyncService {
     if (!adapter) throw new Error('Cloud sync no inicializado.')
     await adapter.signOut()
     this.userId = null
+    this.displayNameValue = null
     this.emit()
   }
 
@@ -212,6 +222,7 @@ class CloudSyncService {
       config: this.config,
       lastSyncAt: this.lastSyncAt,
       userId: this.userId,
+      displayName: this.displayNameValue,
       autoSync: this.autoSyncInterval !== null
     }
   }

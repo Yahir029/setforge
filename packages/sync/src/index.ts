@@ -82,10 +82,16 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   private statusValue: SyncStatus = 'idle'
   private unsubscribe: Unsubscribe | null = null
   private uid: string | null = null
+  private displayNameValue: string | null = null
   private readonly config: FirebaseSyncConfig
 
   constructor(config: FirebaseSyncConfig) {
     this.config = config
+  }
+
+  /** Friendly profile name (when Firebase/Google reports one). */
+  get displayName(): string | null {
+    return this.displayNameValue
   }
 
   async start(): Promise<void> {
@@ -104,6 +110,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     this.db = getFirestore(this.app)
     this.auth = getAuth(this.app)
     this.uid = this.auth.currentUser?.uid ?? null
+    this.displayNameValue = this.auth.currentUser?.displayName ?? null
     this.statusValue = 'idle'
   }
 
@@ -112,6 +119,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     this.unsubscribe = null
     this.listeners.clear()
     this.uid = null
+    this.displayNameValue = null
     this.statusValue = 'idle'
   }
 
@@ -177,6 +185,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     if (!this.auth) throw new Error('Firebase no inicializado.')
     const credential = await signInWithEmailAndPassword(this.auth, email, password)
     this.uid = credential.user.uid
+    this.displayNameValue = credential.user.displayName ?? null
     return credential.user.uid
   }
 
@@ -186,6 +195,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     const credential = GoogleAuthProvider.credential(idToken)
     const result = await signInWithCredential(this.auth, credential)
     this.uid = result.user.uid
+    this.displayNameValue = result.user.displayName ?? null
     return result.user.uid
   }
 

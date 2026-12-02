@@ -985,7 +985,7 @@ export default function App(): ReactNode {
               </div>
               <div>
                 <span>Usuario</span>
-                <strong>{cloudUserId ?? '—'}</strong>
+                <strong>{cloudStatus?.displayName ?? cloudUserId ?? '—'}</strong>
               </div>
               <div>
                 <span>Última sincronización</span>
@@ -1111,8 +1111,9 @@ export default function App(): ReactNode {
   const handleCloudSignIn = useCallback(async (email: string, password: string): Promise<void> => {
     try {
       const result = await window.api.cloud.signIn(email, password)
-      setCloudStatus(await window.api.cloud.status())
-      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${result.userId}).` })
+      const status = await window.api.cloud.status()
+      setCloudStatus(status)
+      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${status.displayName ?? result.userId}).` })
     } catch (error) {
       setToast({
         id: Date.now(),
@@ -1126,9 +1127,10 @@ export default function App(): ReactNode {
     setCloudAuthBusy(true)
     try {
       const result = await window.api.cloud.signIn(cloudEmail.trim(), cloudPassword)
-      setCloudStatus(await window.api.cloud.status())
+      const status = await window.api.cloud.status()
+      setCloudStatus(status)
       setCloudPassword('')
-      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${result.userId}).` })
+      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${status.displayName ?? result.userId}).` })
       // Push any local changes that were queued before signing in.
       await handleCloudSyncNow()
     } catch (error) {
@@ -1151,8 +1153,9 @@ export default function App(): ReactNode {
       }
       const idToken = await requestGoogleIdToken(config)
       const result = await window.api.cloud.signInWithGoogle(idToken)
-      setCloudStatus(await window.api.cloud.status())
-      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${result.userId}).` })
+      const status = await window.api.cloud.status()
+      setCloudStatus(status)
+      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${status.displayName ?? result.userId}).` })
       // Push any local changes that were queued before signing in.
       await handleCloudSyncNow()
     } catch (error) {
