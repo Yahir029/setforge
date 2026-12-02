@@ -84,6 +84,15 @@ class CloudSyncService {
     return { userId }
   }
 
+  async signInWithGoogle(idToken: string): Promise<{ userId: string }> {
+    const adapter = this.requireAdapter()
+    if (!adapter) throw new Error('Cloud sync no inicializado.')
+    const userId = await adapter.signInWithGoogle(idToken)
+    this.userId = userId
+    this.emit()
+    return { userId }
+  }
+
   async signOut(): Promise<void> {
     const adapter = this.requireAdapter()
     if (!adapter) throw new Error('Cloud sync no inicializado.')

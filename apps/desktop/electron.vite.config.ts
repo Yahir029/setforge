@@ -28,7 +28,9 @@ export default defineConfig({
     }
   },
   preload: {
-    plugins: [externalizeDepsPlugin()]
+    // Bundle the toolkit helper: sandboxed preloads can only `require`
+    // Electron itself, not arbitrary node_modules.
+    plugins: [externalizeDepsPlugin({ exclude: ['@electron-toolkit/preload'] })]
   },
   renderer: {
     resolve: {

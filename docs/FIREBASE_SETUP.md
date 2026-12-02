@@ -40,6 +40,28 @@ SetForge (playlists y cue points) y cómo configurarlo en la app.
    contraseña). La app todavía no tiene pantalla de registro, así que el
    usuario se crea aquí.
 
+### 3b. Inicio de sesión con Google (opcional)
+
+Si además habilitaste el proveedor **Google** en Firebase:
+
+1. Firebase te pedirá configurar la pantalla de consentimiento OAuth. En
+   **Google Cloud Console → APIs & Services → OAuth consent screen**, elige
+   tipo **External**, pon un nombre y tu correo de soporte.
+2. Mientras la app esté en modo **Testing**, solo los usuarios añadidos en
+   **Test users** pueden entrar. Añade tu correo ahí (o publica la app).
+3. No necesitas pegar un Client ID ni un secret en SetForge: el popup usa el
+   `authDomain` de tu proyecto.
+4. En la app, página **Sync**, pulsa **Continuar con Google**.
+5. El popup de Google se abre en una ventana de Electron y el token se envía
+   al proceso principal, que es donde viven Firebase Auth y Firestore.
+
+> SetForge sirve la interfaz desde `http://localhost` tanto en desarrollo como
+> en la versión compilada (un pequeño servidor local en el proceso principal).
+> `localhost` es un dominio autorizado por defecto en Firebase, así que el
+> popup de Google funciona en ambos casos. Si ves `auth/unauthorized-domain`,
+> añade el dominio en **Authentication → Settings → Authorized domains**.
+
+
 ## 4. Reglas de seguridad de Firestore
 
 Cada usuario solo puede leer y escribir su propia carpeta de sincronización
@@ -152,6 +174,10 @@ se inicia solo al arrancar la app.
 | `auth/operation-not-allowed` | Falta habilitar **Correo electrónico/Contraseña** en Authentication. |
 | `auth/user-not-found` / `auth/wrong-password` | El usuario no existe o la contraseña no coincide; créalo en Authentication → Users. |
 | `permission-denied` | Las reglas de Firestore no están publicadas o el usuario no está autenticado. |
+| `auth/unauthorized-domain` con Google | El origen no está autorizado. Añade el dominio en **Authentication → Settings → Authorized domains** (`localhost` ya viene autorizado). |
+| `auth/popup-blocked` | La ventana no pudo abrirse. Cierra popups bloqueados y vuelve a pulsar **Continuar con Google**. |
+| `auth/popup-closed-by-user` | Cerraste la ventana de Google; vuelve a intentarlo. No es un error real. |
+| `auth/operation-not-allowed` con Google | Falta configurar la pantalla de consentimiento OAuth o el proveedor no está habilitado. |
 | El estado sigue en `offline` | No hay credenciales (`config.apiKey` vacío): revisa `apps/desktop/.env`. |
 | El estado sigue en `local` | Hay credenciales pero no has iniciado sesión. |
 | Sincroniza pero no aparecen documentos | El outbox estaba vacío: crea o edita una playlist/cue antes de sincronizar. |

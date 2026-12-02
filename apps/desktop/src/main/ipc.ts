@@ -385,6 +385,15 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle('cloud:status', async (): Promise<CloudStatus> => cloudSync.status())
 
+  ipcMain.handle('cloud:config', async () => cloudSync.status().config)
+
+  ipcMain.handle('cloud:sign-in-google', async (_event, idToken: unknown) => {
+    if (typeof idToken !== 'string' || idToken.trim() === '') {
+      throw new Error('Token de Google inválido.')
+    }
+    return cloudSync.signInWithGoogle(idToken)
+  })
+
   ipcMain.handle('cloud:sync', async (): Promise<CloudSyncResult> => cloudSync.syncNow())
 
   ipcMain.handle('cloud:push', async (): Promise<number> => cloudSync.pushPending())

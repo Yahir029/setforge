@@ -7,6 +7,7 @@ import { hasFirebaseCredentials, loadFirebaseConfig } from './cloudConfig'
 import { closeDb, getDb } from './db'
 import { registerIpcHandlers } from './ipc'
 import { registerMediaProtocol } from './media'
+import { startRendererServer, stopRendererServer } from './rendererServer'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -22,7 +23,7 @@ protocol.registerSchemesAsPrivileged([
 
 app.setName(APP_NAME)
 
-function createWindow(): BrowserWindow {
+async function createWindow(): Promise<BrowserWindow> {
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -34,7 +35,11 @@ function createWindow(): BrowserWindow {
     title: APP_NAME,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
+      // Sandbox must stay enabled: with `sandbox: false` Electron's
+      // `window.open()` returns null, which makes Firebase's Google popup
+      // fail with `auth/popup-blocked`. The preload only uses the `electron`
+      // module, which is available in a sandboxed renderer.
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false
     }
@@ -45,6 +50,13 @@ function createWindow(): BrowserWindow {
   })
 
   window.webContents.setWindowOpenHandler(({ url }) => {
+    // Firebase/Google OAuth needs a real popup window that can talk back to
+    // the renderer. Everything else opens in the system browser.
+    const isAuthPopup =
+      /^https:\/\/([a-z0-9-]+\.)*(firebaseapp\.com|google\.com|googleusercontent\.com)\//i.test(url)
+    if (isAuthPopup) {
+      return { action: 'allow' }
+    }
     void shell.openExternal(url)
     return { action: 'deny' }
   })
@@ -52,7 +64,10 @@ function createWindow(): BrowserWindow {
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     void window.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
-    void window.loadFile(join(__dirname, '../renderer/index.html'))
+    // `http://localhost` is an authorized Firebase domain; `file://` is not,
+    // so Google sign-in would fail with `auth/unauthorized-domain`.
+    const url = await startRendererServer(join(__dirname, '../renderer'))
+    void window.loadURL(url)
   }
 
   return window
@@ -87,14 +102,15 @@ app.whenReady().then(() => {
     optimizer.watchWindowShortcuts(window)
   })
 
-  createWindow()
+  void createWindow()
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (BrowserWindow.getAllWindows().length === 0) void createWindow()
   })
 })
 
 app.on('before-quit', () => {
+  stopRendererServer()
   closeDb()
 })
 

@@ -9,7 +9,14 @@ import {
   type Firestore,
   type Unsubscribe
 } from 'firebase/firestore'
-import { getAuth, signInWithEmailAndPassword, signOut, type Auth } from 'firebase/auth'
+import {
+  GoogleAuthProvider,
+  getAuth,
+  signInWithCredential,
+  signInWithEmailAndPassword,
+  signOut,
+  type Auth
+} from 'firebase/auth'
 
 export const SYNC_BACKEND = 'firebase'
 
@@ -171,6 +178,15 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     const credential = await signInWithEmailAndPassword(this.auth, email, password)
     this.uid = credential.user.uid
     return credential.user.uid
+  }
+
+  async signInWithGoogle(idToken: string): Promise<string> {
+    if (!this.auth) throw new Error('Firebase no inicializado.')
+    if (!idToken) throw new Error('Google no devolvió un token válido.')
+    const credential = GoogleAuthProvider.credential(idToken)
+    const result = await signInWithCredential(this.auth, credential)
+    this.uid = result.user.uid
+    return result.user.uid
   }
 
   async signOut(): Promise<void> {

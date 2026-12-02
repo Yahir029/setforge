@@ -152,8 +152,10 @@ export interface CloudSyncProgress {
 export interface CloudApi {
   start(config: FirebaseSyncConfig): Promise<CloudStatus>
   status(): Promise<CloudStatus>
+  config(): Promise<FirebaseSyncConfig | null>
   syncNow(): Promise<CloudSyncResult>
   signIn(email: string, password: string): Promise<{ userId: string }>
+  signInWithGoogle(idToken: string): Promise<{ userId: string }>
   signOut(): Promise<void>
   startAutoSync(intervalMs?: number): Promise<CloudStatus>
   stopAutoSync(): Promise<CloudStatus>

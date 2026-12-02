@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import type { FirebaseSyncConfig } from '@setforge/sync'
 import {
   APP_NAME,
   APP_VERSION,
@@ -36,6 +37,29 @@ type IconName =
   | 'search'
   | 'folder'
   | 'heart'
+
+/**
+ * Google sign-in needs a browser context, so the popup runs in the renderer.
+ * The resulting ID token is handed to the main process, where Firebase Auth
+ * and Firestore live.
+ */
+async function requestGoogleIdToken(config: FirebaseSyncConfig): Promise<string> {
+  // Load the Firebase Auth SDK only when the user chooses Google sign-in.
+  const [{ getApps, initializeApp }, { getAuth, GoogleAuthProvider, signInWithPopup }] =
+    await Promise.all([import('firebase/app'), import('firebase/auth')])
+  const app =
+    getApps().find((existing) => existing.name === 'setforge-renderer') ??
+    initializeApp(config, 'setforge-renderer')
+  const auth = getAuth(app)
+  const provider = new GoogleAuthProvider()
+  provider.setCustomParameters({ prompt: 'select_account' })
+  const result = await signInWithPopup(auth, provider)
+  const credential = GoogleAuthProvider.credentialFromResult(result)
+  if (!credential?.idToken) {
+    throw new Error('Google no devolvió un token de identidad.')
+  }
+  return credential.idToken
+}
 
 type NavId =
   | 'library'
@@ -1021,6 +1045,14 @@ export default function App(): ReactNode {
                 >
                   {cloudAuthBusy ? 'Iniciando…' : 'Iniciar sesión'}
                 </button>
+                <button
+                  className="btn btn-ghost"
+                  type="button"
+                  disabled={cloudAuthBusy}
+                  onClick={() => void handleCloudGoogleLogin()}
+                >
+                  Continuar con Google
+                </button>
               </div>
             )}
             {!cloudStatus?.config?.apiKey ? (
@@ -1097,6 +1129,8 @@ export default function App(): ReactNode {
       setCloudStatus(await window.api.cloud.status())
       setCloudPassword('')
       setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${result.userId}).` })
+      // Push any local changes that were queued before signing in.
+      await handleCloudSyncNow()
     } catch (error) {
       setToast({
         id: Date.now(),
@@ -1106,7 +1140,37 @@ export default function App(): ReactNode {
     } finally {
       setCloudAuthBusy(false)
     }
-  }, [cloudEmail, cloudPassword])
+  }, [cloudEmail, cloudPassword, handleCloudSyncNow])
+
+  const handleCloudGoogleLogin = useCallback(async (): Promise<void> => {
+    setCloudAuthBusy(true)
+    try {
+      const config = await window.api.cloud.config()
+      if (!config?.apiKey) {
+        throw new Error('Configura Firebase en apps/desktop/.env antes de usar Google.')
+      }
+      const idToken = await requestGoogleIdToken(config)
+      const result = await window.api.cloud.signInWithGoogle(idToken)
+      setCloudStatus(await window.api.cloud.status())
+      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${result.userId}).` })
+      // Push any local changes that were queued before signing in.
+      await handleCloudSyncNow()
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        // The user closed the Google window; not an error worth surfacing.
+        return
+      }
+      console.error('Google sign-in failed:', error)
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo iniciar sesión con Google.'
+      })
+    } finally {
+      setCloudAuthBusy(false)
+    }
+  }, [handleCloudSyncNow])
 
   const handleCloudSignOut = useCallback(async (): Promise<void> => {
     await window.api.cloud.signOut()
