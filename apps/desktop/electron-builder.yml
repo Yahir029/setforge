@@ -5,17 +5,23 @@ directories:
   output: release
   buildResources: build
 asarUnpack:
-  - "**/node_modules/ffmpeg-static/**"
   - out/main/analysisWorker.js
+  - out/main/chunks/**/*
 linux:
   executableName: setforge
   target:
     - AppImage
   category: AudioVideo
+  extraResources:
+    - from: build/ffmpeg/linux/ffmpeg
+      to: ffmpeg/ffmpeg
 win:
   executableName: SetForge
   target:
     - nsis
+  extraResources:
+    - from: build/ffmpeg/win/ffmpeg.exe
+      to: ffmpeg/ffmpeg.exe
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
@@ -23,3 +29,6 @@ mac:
   target:
     - dmg
   category: public.app-category.music
+  extraResources:
+    - from: build/ffmpeg/mac/ffmpeg
+      to: ffmpeg/ffmpeg

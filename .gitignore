@@ -3,6 +3,7 @@ out/
 dist/
 release/
 .vite/
+/**/build/ffmpeg/
 *.log
 .DS_Store
 .env

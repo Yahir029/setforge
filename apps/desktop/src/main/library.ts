@@ -1,14 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, mkdirSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import type { Dirent } from 'node:fs'
-import { readdir, stat, writeFile } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
-import { app } from 'electron'
 import { parseFile } from 'music-metadata'
 import { camelotForKey } from '@setforge/core'
 import type { Track } from '@setforge/core'
 import type { ImportProgress, ImportSummary } from '../shared/ipc'
+import { saveArtworkData } from './artwork'
 import { deleteTrack, hasTrack, upsertTrack } from './db'
+
+export { getArtworkDir } from './artwork'
 
 const AUDIO_EXTENSIONS = new Set([
   '.mp3',
@@ -24,26 +26,7 @@ const AUDIO_EXTENSIONS = new Set([
   '.wma'
 ])
 
-const ARTWORK_EXTENSIONS: Record<string, string> = {
-  'image/jpeg': 'jpg',
-  'image/jpg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-  'image/bmp': 'bmp'
-}
-
 const IMPORT_CONCURRENCY = 4
-
-let artworkDirectory: string | null = null
-
-export function getArtworkDir(): string {
-  if (!artworkDirectory) {
-    artworkDirectory = join(app.getPath('music'), 'SETFORGE', 'Artwork')
-    mkdirSync(artworkDirectory, { recursive: true })
-  }
-  return artworkDirectory
-}
 
 function trackIdForPath(filePath: string): string {
   return createHash('sha1').update(resolve(filePath)).digest('hex').slice(0, 20)
@@ -93,21 +76,6 @@ function extractTags(metadata: any): string | undefined {
   return joinValues(values)
 }
 
-function artworkExtension(format: string): string {
-  return ARTWORK_EXTENSIONS[format.toLowerCase()] ?? 'jpg'
-}
-
-async function saveArtwork(
-  trackId: string,
-  picture: { format: string; data: Uint8Array }
-): Promise<string | null> {
-  if (!picture.data || picture.data.length === 0) return null
-
-  const filename = `${trackId}.${artworkExtension(picture.format)}`
-  await writeFile(join(getArtworkDir(), filename), picture.data)
-  return filename
-}
-
 async function collectAudioFiles(root: string): Promise<string[]> {
   const files: string[] = []
   const pending: string[] = [root]
@@ -144,13 +112,14 @@ async function importFile(filePath: string): Promise<{ created: boolean; trackId
   const trackId = trackIdForPath(absolutePath)
   const existed = hasTrack(trackId)
 
-  const [metadata, fileHash] = await Promise.all([
-    parseFile(absolutePath, { duration: true }),
-    computeFileHash(absolutePath).catch(() => null)
-  ])
+  // Hashing reads the whole file. Cloud sync computes it lazily on demand,
+  // so we skip it during import to keep large Windows libraries responsive.
+  const metadata = await parseFile(absolutePath, { duration: true })
   const common = metadata.common
   const picture = common.picture?.[0]
-  const artworkPath = picture ? await saveArtwork(trackId, picture) : null
+  const artworkPath = picture
+    ? await saveArtworkData(trackId, picture.data, picture.format)
+    : null
   const now = new Date().toISOString()
 
   const genre = common.genres?.map((value) => value.trim()).filter(Boolean).join(', ')
@@ -180,7 +149,7 @@ async function importFile(filePath: string): Promise<{ created: boolean; trackId
     comment: cleanText(comment),
     filePath: absolutePath,
     fileSize: fileInfo.size,
-    fileHash: fileHash ?? undefined,
+    fileHash: undefined,
     artworkPath: artworkPath ?? undefined,
     composer: joinValues(common.composers) ?? undefined,
     kind: cleanText(metadata.format.container) ?? cleanText(metadata.format.codec) ?? undefined,

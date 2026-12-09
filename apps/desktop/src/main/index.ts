@@ -10,6 +10,7 @@ import { registerIpcHandlers, setAccessSessionHandler } from './ipc'
 import { ensureSetforgeStructure } from './drive'
 import { installLogger, loadRuntimeSettings, logInfo } from './logger'
 import { registerMediaProtocol } from './media'
+import { backfillMissingArtwork } from './metadata'
 import { startRendererServer, stopRendererServer } from './rendererServer'
 import { runtimeSettings } from './runtime'
 
@@ -168,11 +169,37 @@ function createLoginWindow(): BrowserWindow {
 
 function showMainWindow(): void {
   createMainWindow()
+  scheduleArtworkBackfill()
   if (loginWindow && !loginWindow.isDestroyed()) {
     transitioningWindows = true
     loginWindow.close()
     transitioningWindows = false
   }
+}
+
+let artworkBackfillStarted = false
+
+/**
+ * After startup, quietly finish missing covers in small batches. The pass is
+ * limited and backs off for a week on tracks the catalogues cannot match.
+ */
+function scheduleArtworkBackfill(): void {
+  if (artworkBackfillStarted) return
+  artworkBackfillStarted = true
+  setTimeout(() => {
+    void backfillMissingArtwork(30)
+      .then((result) => {
+        if (result.artwork > 0) {
+          logInfo('[app] Carátulas añadidas al iniciar', result)
+          for (const window of BrowserWindow.getAllWindows()) {
+            if (!window.isDestroyed()) {
+              window.webContents.send('library:library-changed', 'artwork')
+            }
+          }
+        }
+      })
+      .catch((error) => console.warn('[app] No se pudo completar carátulas:', error))
+  }, 6_000)
 }
 
 function showLoginWindow(): void {
@@ -240,6 +267,7 @@ app.whenReady().then(async () => {
 
   if (accessAccounts.status().signedIn) {
     createMainWindow()
+    scheduleArtworkBackfill()
   } else {
     createLoginWindow()
   }

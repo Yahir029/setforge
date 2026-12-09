@@ -26,6 +26,7 @@ const TOOLS: ToolDef[] = [
   { id: 'cue-converter', category: 'edit-convert', title: 'Cue Converter', short: 'Gestiona, limpia y estandariza los puntos de referencia (cues).' },
   { id: 'streaming-links', category: 'edit-convert', title: 'Streaming Links', short: 'Encuentra y elimina pistas que dependen de enlaces de streaming.' },
   { id: 'fault-fixer', category: 'fix', title: 'Fault Fixer', short: 'Limpia la biblioteca de datos corruptos o basura.' },
+  { id: 'artwork-fixer', category: 'fix', title: 'Carátulas faltantes', short: 'Busca y añade automáticamente la carátula de las pistas que no tienen.' },
   { id: 'metadata-cleaner', category: 'fix', title: 'Metadata Cleaner', short: 'Estandariza y limpia los textos de las etiquetas en un solo clic.' }
 ]
 
@@ -85,9 +86,11 @@ export default function ToolsPage(props: {
   const [dupCriteria, setDupCriteria] = useState('Cues')
   const [dupResult, setDupResult] = useState<string | null>(null)
 
-  // Orphaned
+  // Fault fixer / artwork
   const [orphanResult, setOrphanResult] = useState<string | null>(null)
   const [orphanBusy, setOrphanBusy] = useState(false)
+  const [artBusy, setArtBusy] = useState(false)
+  const [artResult, setArtResult] = useState<string | null>(null)
 
   // Move & Rename
   const [moveAuto, setMoveAuto] = useState(false)
@@ -509,6 +512,42 @@ export default function ToolsPage(props: {
             </div>
             <div className="tools-panel-actions">
               <button className="btn btn-primary" type="button" onClick={() => { props.onRecheckLibrary(); props.onNotify('success', 'Revisión iniciada. La reparación profunda se conectará en la siguiente iteración.') }}>Start</button>
+            </div>
+          </section>
+        )
+
+      case 'artwork-fixer':
+        return (
+          <section className="tools-panel">
+            <div className="tools-panel-main">
+              <p className="tools-lead">Busca automáticamente en Deezer e iTunes la carátula de las pistas que no tienen artwork y la guarda en tu biblioteca. Las pistas sin coincidencia se reintentan más adelante.</p>
+              <div className="tools-status-block">
+                <StatusRow label="Pistas en biblioteca" value={String(props.stats.tracks)} />
+                <StatusRow label="Sin carátula" value="Se comprueban las que falten" />
+              </div>
+              {artResult && <p className="tools-muted">{artResult}</p>}
+            </div>
+            <div className="tools-panel-actions">
+              <button className="btn btn-primary" type="button" disabled={artBusy} onClick={async () => {
+                setArtBusy(true)
+                setArtResult('Buscando carátulas…')
+                try {
+                  const result = await window.api.library.backfillArtwork(200)
+                  setArtResult(result.checked === 0
+                    ? 'Todas las pistas ya tienen carátula.'
+                    : `Revisadas ${result.checked} pistas · ${result.artwork} carátulas añadidas · ${result.metadata} con metadatos completados.`)
+                  props.onNotify('success', result.checked === 0
+                    ? 'Todas las pistas ya tienen carátula.'
+                    : `Carátulas añadidas: ${result.artwork}.`)
+                  props.onRecheckLibrary()
+                } catch (error) {
+                  const message = error instanceof Error ? error.message : 'No se pudieron buscar las carátulas.'
+                  setArtResult(message)
+                  props.onNotify('error', message)
+                } finally {
+                  setArtBusy(false)
+                }
+              }}>{artBusy ? 'Buscando…' : 'Buscar carátulas faltantes'}</button>
             </div>
           </section>
         )

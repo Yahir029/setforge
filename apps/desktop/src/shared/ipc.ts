@@ -52,6 +52,8 @@ export interface AnalysisSummary {
   errors: string[]
   /** Tracks whose genre/year/label/rating/comment were completed online. */
   metadata: number
+  /** Tracks that received cover art from the local file or an online catalogue. */
+  artwork: number
 }
 
 export interface TrackDetail {
@@ -144,6 +146,7 @@ export interface LibraryApi {
   updateTrackBeatgrid(id: string, patch: { bpm?: number | null; beatOffset?: number | null }): Promise<{ ok: boolean }>
   incrementPlayCount(id: string): Promise<{ ok: boolean }>
   analyzeTracks(ids?: string[] | null, force?: boolean, options?: { simultaneousAnalysis?: number; bpmDetectionRange?: string; keyAnalysis?: string; autoAddCueOnFirstBeat?: boolean; fetchOnlineMetadata?: boolean }): Promise<AnalysisSummary>
+  backfillArtwork(limit?: number): Promise<{ checked: number; metadata: number; artwork: number }>
   addCuePoint(
     trackId: string,
     position: number,
@@ -161,6 +164,7 @@ export interface LibraryApi {
   exportNow(request: ExportNowRequest): Promise<ExportNowResult>
   onImportProgress(listener: (progress: ImportProgress) => void): () => void
   onAnalysisProgress(listener: (progress: AnalysisProgress) => void): () => void
+  onLibraryChanged(listener: (reason: string) => void): () => void
 }
 
 export interface SmartRule {

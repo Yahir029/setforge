@@ -1698,6 +1698,13 @@ export default function App(): ReactNode {
   }, [])
 
   useEffect(() => {
+    return window.api.library.onLibraryChanged(() => {
+      void loadStats()
+      void loadTracks(query, 0, false)
+    })
+  }, [loadStats, loadTracks, query])
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
@@ -2055,7 +2062,7 @@ export default function App(): ReactNode {
         fetchOnlineMetadata: s.fetchOnlineMetadata
       })
 
-      if (summary.total === 0 && summary.metadata === 0) {
+      if (summary.total === 0 && summary.metadata === 0 && summary.artwork === 0) {
         setToast({ id: Date.now(), kind: 'success', message: 'Todo está analizado.' })
       } else {
         const parts: string[] = []
@@ -2066,6 +2073,9 @@ export default function App(): ReactNode {
           parts.push(
             `${summary.metadata.toLocaleString('es-MX')} con metadatos completados`
           )
+        }
+        if (summary.artwork > 0) {
+          parts.push(`${summary.artwork.toLocaleString('es-MX')} con carátula`)
         }
         if (summary.failed > 0) {
           parts.push(`${summary.failed.toLocaleString('es-MX')} con error`)

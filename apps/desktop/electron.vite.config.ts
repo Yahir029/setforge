@@ -26,6 +26,15 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, 'src/main/index.ts'),
           analysisWorker: resolve(__dirname, 'src/main/analysisWorker.ts')
+        },
+        output: {
+          // The worker runs in a worker thread without Electron modules, so it
+          // must not require the whole `index` entry. Keep modules shared with
+          // the main entry (e.g. `@setforge/core`) in their own chunk instead of
+          // letting Rolldown fold them into `index.js`.
+          advancedChunks: {
+            groups: [{ name: 'setforge-core', test: /packages[\\/]core[\\/]/ }]
+          }
         }
       }
     }

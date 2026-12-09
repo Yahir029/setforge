@@ -33,6 +33,7 @@ import { cloudSync } from './cloud'
 import { hasFirebaseCredentials, hasGoogleOAuthConfig, loadFirebaseConfig, loadGoogleOAuthConfig } from './cloudConfig'
 import { runtimeSettings } from './runtime'
 import { getLogsDir, logInfo, persistRuntimeSettings } from './logger'
+import { backfillMissingArtwork } from './metadata'
 import {
   addCuePoint,
   addExcludedLibraryPath,
@@ -1047,6 +1048,13 @@ export function registerIpcHandlers(): void {
       }, opts)
     }
   )
+
+  ipcMain.handle('library:backfill-artwork', async (_event, limit: unknown) => {
+    const safeLimit = typeof limit === 'number' && Number.isFinite(limit)
+      ? Math.max(1, Math.min(500, Math.floor(limit)))
+      : 40
+    return backfillMissingArtwork(safeLimit)
+  })
 
   ipcMain.handle(
     'library:add-cue',

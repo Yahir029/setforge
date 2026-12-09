@@ -437,6 +437,18 @@ function migrate(db: DatabaseSync): void {
       COMMIT;
     `)
   }
+
+  if (version < 18) {
+    db.exec(`
+      BEGIN;
+
+      ALTER TABLE tracks ADD COLUMN artwork_attempted_at TEXT;
+
+      PRAGMA user_version = 18;
+
+      COMMIT;
+    `)
+  }
 }
 
 export function closeDb(): void {
@@ -552,6 +564,8 @@ export interface MetadataTrack {
   comment?: string | null
   label?: string | null
   trackNumber?: number | null
+  artworkPath?: string | null
+  filePath?: string | null
 }
 
 export interface MetadataPatch {
@@ -565,19 +579,31 @@ export interface MetadataPatch {
   comment?: string
 }
 
+/** Don't retry a failed cover lookup for every analysis run. */
+const ARTWORK_RETRY_AFTER_MS = 7 * 24 * 60 * 60 * 1000
+
+function metadataSelect(): string {
+  return `SELECT id, title, artist, album, album_artist AS albumArtist, genre, year,
+                 rating, comment, label, track_number AS trackNumber,
+                 artwork_path AS artworkPath, file_path AS filePath
+          FROM tracks`
+}
+
 export function getTracksMissingMetadata(ids: string[] | null): MetadataTrack[] {
   if (Array.isArray(ids) && ids.length === 0) return []
 
+  const artThreshold = new Date(Date.now() - ARTWORK_RETRY_AFTER_MS).toISOString()
   const conditions: string[] = [
     `(
-      metadata_at IS NULL OR
       genre IS NULL OR genre = '' OR
       year IS NULL OR year <= 0 OR
       album IS NULL OR album = '' OR
-      label IS NULL OR label = ''
+      label IS NULL OR label = '' OR
+      ((artwork_path IS NULL OR artwork_path = '') AND
+        (artwork_attempted_at IS NULL OR artwork_attempted_at <= ?))
     )`
   ]
-  const parameters: string[] = []
+  const parameters: string[] = [artThreshold]
 
   if (ids) {
     conditions.push(`id IN (${ids.map(() => '?').join(', ')})`)
@@ -585,14 +611,27 @@ export function getTracksMissingMetadata(ids: string[] | null): MetadataTrack[] 
   }
 
   return getDb()
-    .prepare(
-      `SELECT id, title, artist, album, album_artist AS albumArtist, genre, year,
-              rating, comment, label, track_number AS trackNumber
-       FROM tracks
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY added_at`
-    )
+    .prepare(`${metadataSelect()} WHERE ${conditions.join(' AND ')} ORDER BY added_at`)
     .all(...parameters) as unknown as MetadataTrack[]
+}
+
+export function getTracksMissingArtwork(limit = 40): MetadataTrack[] {
+  const artThreshold = new Date(Date.now() - ARTWORK_RETRY_AFTER_MS).toISOString()
+  return getDb()
+    .prepare(
+      `${metadataSelect()}
+       WHERE (artwork_path IS NULL OR artwork_path = '')
+         AND (artwork_attempted_at IS NULL OR artwork_attempted_at <= ?)
+       ORDER BY added_at
+       LIMIT ?`
+    )
+    .all(artThreshold, limit) as unknown as MetadataTrack[]
+}
+
+export function markArtworkAttempt(trackId: string): void {
+  getDb()
+    .prepare('UPDATE tracks SET artwork_attempted_at = ? WHERE id = ?')
+    .run(new Date().toISOString(), trackId)
 }
 
 export function saveTrackMetadata(id: string, patch: MetadataPatch): void {

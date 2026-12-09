@@ -318,7 +318,7 @@ export default function SettingsPage({
 
   useEffect(() => {
     void window.api.library.getDistributions().then(setDist).catch(() => {})
-  }, [libraryStats.tracks, libraryStats.analyzed])
+  }, [libraryStats?.tracks, libraryStats?.analyzed])
 
   useEffect(() => {
     void window.api.cloud
@@ -784,8 +784,8 @@ export default function SettingsPage({
           <Toggle title="Importar carpetas como playlists" checked={settings.importFoldersAsPlaylists} onChange={(v) => patch({ importFoldersAsPlaylists: v })} />
           <Toggle title="Añadir cue en el primer beat" checked={settings.autoAddCueOnFirstBeat} onChange={(v) => patch({ autoAddCueOnFirstBeat: v })} />
           <Toggle
-            title="Completar metadatos en línea"
-            hint="Al analizar, rellena género, año, sello, rating y comentarios con iTunes y Deezer."
+            title="Completar metadatos y carátulas en línea"
+            hint="Al analizar, rellena género, año, sello, rating y comentarios con Deezer/iTunes y añade la carátula cuando falte."
             checked={settings.fetchOnlineMetadata}
             onChange={(v) => patch({ fetchOnlineMetadata: v })}
           />

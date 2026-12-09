@@ -5,6 +5,7 @@ import type { AnalysisResult } from '@setforge/audio'
 import type { AnalysisProgress, AnalysisSummary } from '../shared/ipc'
 import { getTracksForAnalysis, getTracksMissingMetadata, saveAnalysis } from './db'
 import { resolveFfmpegPath, unpackedPath } from './ffmpeg'
+import { logInfo, logWarn } from './logger'
 import { enrichTracksMetadata } from './metadata'
 
 const ANALYSIS_TIMEOUT_MS = 180_000
@@ -78,7 +79,8 @@ export async function analyzeTracks(
     analyzed: 0,
     failed: 0,
     errors: [],
-    metadata: 0
+    metadata: 0,
+    artwork: 0
   }
 
   if (targets.length === 0 && metadataTargets.length === 0) {
@@ -164,8 +166,9 @@ export async function analyzeTracks(
         summary.analyzed += 1
       } catch (error) {
         summary.failed += 1
+        const message = error instanceof Error ? error.message : 'error desconocido'
+        logWarn('[analysis] Pista con error', { title: target.title, filePath: target.filePath, message })
         if (summary.errors.length < 20) {
-          const message = error instanceof Error ? error.message : 'error desconocido'
           summary.errors.push(`${target.title}: ${message}`)
         }
       } finally {
@@ -178,7 +181,7 @@ export async function analyzeTracks(
   await Promise.all(workers.map(w => w.worker.terminate()))
 
   if (metadataTargets.length > 0) {
-    summary.metadata = await enrichTracksMetadata(metadataTargets, (index, total, track) => {
+    const enriched = await enrichTracksMetadata(metadataTargets, (index, total, track) => {
       onProgress({
         phase: 'metadata',
         index,
@@ -187,7 +190,16 @@ export async function analyzeTracks(
         title: track.title
       })
     })
+    summary.metadata = enriched.metadata
+    summary.artwork = enriched.artwork
   }
+
+  logInfo('[analysis] Pasada completada', {
+    analyzed: summary.analyzed,
+    failed: summary.failed,
+    metadata: summary.metadata,
+    artwork: summary.artwork
+  })
 
   onProgress({
     phase: 'done',

@@ -1626,7 +1626,9 @@ export default function TrackDetail({
           {renderCueSlots('horizontal')}
         </>
       ) : (
-        renderEmptyTab()
+        <span className="player-cue-empty">
+          {tab === 'memory' ? 'Memory points en la vista completa.' : 'Loops en la vista completa.'}
+        </span>
       )}
     </div>
   )

@@ -1,5 +1,14 @@
 import { parseFile } from 'music-metadata'
-import { getTrack, saveTrackMetadata, type MetadataPatch, type MetadataTrack } from './db'
+import { downloadArtwork, saveArtworkData } from './artwork'
+import {
+  getTrack,
+  getTracksMissingArtwork,
+  markArtworkAttempt,
+  saveTrackMetadata,
+  type MetadataPatch,
+  type MetadataTrack
+} from './db'
+import { logInfo, logWarn } from './logger'
 
 /**
  * Online metadata completion.
@@ -7,8 +16,8 @@ import { getTrack, saveTrackMetadata, type MetadataPatch, type MetadataTrack } f
  * SetForge fills the fields that most DJ libraries leave empty (genre, year,
  * label, album, rating and comments) using two public catalogues:
  *
- *  - Deezer: genre, label, release year, album and popularity.
- *  - iTunes Search: album, genre, release year and track/disc number.
+ *  - Deezer: genre, label, release year, album, popularity and cover art.
+ *  - iTunes Search: album, genre, release year, track number and cover art.
  *
  * Both APIs are free and keyless. Requests are throttled and failures are
  * ignored so an offline library can still be analysed.
@@ -16,7 +25,9 @@ import { getTrack, saveTrackMetadata, type MetadataPatch, type MetadataTrack } f
 
 const REQUEST_TIMEOUT_MS = 9_000
 const DEEZER_DELAY_MS = 120
-const ITUNES_DELAY_MS = 1_200
+const ITUNES_DELAY_MS = 1_100
+const METADATA_CONCURRENCY = 4
+const MIN_MATCH_SCORE = 0.45
 
 interface DeezerAlbumInfo {
   title?: string
@@ -37,7 +48,13 @@ interface ItunesInfo {
 interface DeezerTrackResult {
   title?: string
   rank?: number
-  album?: { id?: number; title?: string }
+  album?: {
+    id?: number
+    title?: string
+    cover_xl?: string
+    cover_big?: string
+    cover_medium?: string
+  }
   artist?: { name?: string }
 }
 
@@ -49,43 +66,42 @@ interface DeezerAlbumResponse {
   title?: string
   label?: string
   release_date?: string
+  cover_xl?: string
+  cover_big?: string
+  cover_medium?: string
   genres?: { data?: Array<{ name?: string }> }
 }
 
-interface ItunesSearchResponse {
-  results?: Array<{
-    trackName?: string
-    artistName?: string
-    collectionName?: string
-    collectionArtistName?: string
-    primaryGenreName?: string
-    releaseDate?: string
-    trackNumber?: number
-  }>
+interface ItunesResult {
+  trackName?: string
+  artistName?: string
+  collectionName?: string
+  collectionArtistName?: string
+  primaryGenreName?: string
+  releaseDate?: string
+  trackNumber?: number
+  artworkUrl100?: string
 }
 
+interface ItunesSearchResponse {
+  results?: ItunesResult[]
+}
 
-async function readLocalTags(filePath: string): Promise<MetadataPatch | null> {
-  try {
-    const metadata = await parseFile(filePath, { duration: false, skipCovers: true })
-    const common = metadata.common
-    const genre = common.genres?.map((v) => v.trim()).filter(Boolean).join(', ')
-    const comment = common.comments?.map((v) => v.text?.trim()).filter(Boolean).join(' ')
-    const firstRating = common.rating?.[0]
-    const patch: MetadataPatch = {}
-    if (genre) patch.genre = genre
-    if (common.year && common.year > 0) patch.year = common.year
-    if (common.album?.trim()) patch.album = common.album.trim()
-    if (common.albumartist?.trim()) patch.albumArtist = common.albumartist.trim()
-    const label = common.label?.[0]?.trim()
-    if (label) patch.label = label
-    if (typeof common.track?.no === 'number' && common.track.no > 0) patch.trackNumber = common.track.no
-    if (firstRating?.rating != null) patch.rating = Math.max(0, Math.min(5, Math.round(firstRating.rating * 5)))
-    if (comment?.trim()) patch.comment = comment.trim()
-    return Object.keys(patch).length > 0 ? patch : null
-  } catch {
-    return null
-  }
+interface DeezerMatch {
+  info: DeezerAlbumInfo
+  coverUrl?: string
+  verified: boolean
+}
+
+interface ItunesMatch {
+  info: ItunesInfo
+  coverUrl?: string
+  verified: boolean
+}
+
+interface EnrichResult {
+  metadata: boolean
+  artwork: boolean
 }
 
 function sleep(ms: number): Promise<void> {
@@ -98,11 +114,18 @@ async function fetchJson<T>(url: string): Promise<T | null> {
   try {
     const response = await fetch(url, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'SetForge/0.1 (metadata completion)' }
+      headers: {
+        'User-Agent': 'SetForge/0.1 (metadata completion)',
+        Accept: 'application/json'
+      }
     })
-    if (!response.ok) return null
+    if (!response.ok) {
+      logWarn('[metadata] Respuesta no válida', response.status, url)
+      return null
+    }
     return (await response.json()) as T
-  } catch {
+  } catch (error) {
+    logWarn('[metadata] Error de red', { url, error })
     return null
   } finally {
     clearTimeout(timer)
@@ -127,38 +150,92 @@ function normalizeTitle(value: string): string {
     .trim()
 }
 
+function normalizeAlbum(value: string): string {
+  return normalize(value)
+    .replace(/\s*-\s*(single|ep)\b.*$/, '')
+    .replace(/\b(deluxe|remaster(ed)?|edition|bonus track)\b.*$/, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
 function artistTokens(value: string): string[] {
   return normalize(value)
     .replace(/\b(feat|ft|featuring|and|y)\b/g, ' ')
     .split(/[^a-z0-9]+/)
-    .filter((token) => token.length > 1)
+    .filter((token) => token.length > 0)
 }
 
+function usableArtist(value: string): string {
+  const normalized = normalize(value)
+  if (
+    !normalized ||
+    ['artista desconocido', 'unknown artist', 'unknown', 'desconocido', 'various artists', 'varios artistas'].includes(
+      normalized
+    )
+  ) {
+    return ''
+  }
+  return value
+}
+
+interface MatchScore {
+  score: number
+  verified: boolean
+  albumMatch: boolean
+}
+
+/**
+ * Scores a catalogue candidate against the local track. The result is
+ * `verified` when the artist or the album matches, which allows accepting
+ * title-only results for artists tagged as "Artista desconocido".
+ */
 function matchScore(
   title: string,
   artist: string,
+  album: string | null | undefined,
   candidateTitle: string,
-  candidateArtist: string
-): number {
+  candidateArtist: string,
+  candidateAlbum: string | null | undefined,
+  ignoreArtist = false
+): MatchScore {
   const wantedTitle = normalizeTitle(title)
-  const wantedArtist = artistTokens(artist)
   const foundTitle = normalizeTitle(candidateTitle)
-  const foundArtist = artistTokens(candidateArtist)
-  if (!wantedTitle || !foundTitle) return 0
+  if (!wantedTitle || !foundTitle) return { score: 0, verified: false, albumMatch: false }
 
   let score = 0
   if (foundTitle === wantedTitle) score += 0.7
   else if (foundTitle.includes(wantedTitle) || wantedTitle.includes(foundTitle)) score += 0.4
-  else return 0
+  else return { score: 0, verified: false, albumMatch: false }
+
+  const wantedArtist = artistTokens(artist)
+  const foundArtist = artistTokens(candidateArtist)
+  const wantedAlbum = album ? normalizeAlbum(album) : ''
+  const foundAlbum = candidateAlbum ? normalizeAlbum(candidateAlbum) : ''
+  const albumMatch = Boolean(wantedAlbum && foundAlbum && wantedAlbum === foundAlbum)
+
+  let verified = albumMatch
 
   if (wantedArtist.length > 0 && foundArtist.length > 0) {
     const shared = wantedArtist.filter((token) => foundArtist.includes(token)).length
-    if (shared === 0) return 0
-    score += (shared / wantedArtist.length) * 0.3
-    if (normalize(artist) === normalize(candidateArtist)) score += 0.1
+    if (shared > 0) {
+      score += (shared / wantedArtist.length) * 0.3
+      verified = true
+      if (normalize(artist) === normalize(candidateArtist)) score += 0.1
+    } else if (!albumMatch && !ignoreArtist) {
+      return { score: 0, verified: false, albumMatch: false }
+    }
+  } else if (wantedArtist.length === 0) {
+    // The local artist is unknown; an exact title match is all we can verify.
+    verified = true
+  } else if (!albumMatch && !ignoreArtist) {
+    // Artist has no usable tokens (e.g. a single symbol) and the album does not
+    // corroborate the match. Skip it to avoid attaching wrong data.
+    return { score: 0, verified: false, albumMatch: false }
   }
 
-  return score
+  if (albumMatch) score += 0.2
+
+  return { score, verified, albumMatch }
 }
 
 function deezerYear(value?: string): number | undefined {
@@ -173,10 +250,19 @@ function ratingFromRank(rank?: number): number | undefined {
   return Math.max(1, Math.min(5, Math.round(rank / 160_000)))
 }
 
-async function lookupDeezer(title: string, artist: string): Promise<DeezerAlbumInfo | null> {
-  const query = encodeURIComponent(`${artist} ${title}`)
+function bestDeezerCover(album?: DeezerTrackResult['album']): string | undefined {
+  return album?.cover_xl ?? album?.cover_big ?? album?.cover_medium
+}
+
+async function lookupDeezer(
+  title: string,
+  artist: string,
+  album: string | null | undefined,
+  ignoreArtist = false
+): Promise<DeezerMatch | null> {
+  const query = encodeURIComponent(artist ? `${artist} ${title}` : title)
   const search = await fetchJson<DeezerSearchResponse>(
-    `https://api.deezer.com/search/track?q=${query}&limit=8`
+    `https://api.deezer.com/search/track?q=${query}&limit=12`
   )
   const candidates = search?.data ?? []
   if (candidates.length === 0) return null
@@ -184,30 +270,45 @@ async function lookupDeezer(title: string, artist: string): Promise<DeezerAlbumI
   const best = candidates
     .map((candidate) => ({
       candidate,
-      score: matchScore(title, artist, candidate.title ?? '', candidate.artist?.name ?? '')
+      ...matchScore(
+        title,
+        artist,
+        album,
+        candidate.title ?? '',
+        candidate.artist?.name ?? '',
+        candidate.album?.title,
+        ignoreArtist
+      )
     }))
-    .sort((a, b) => b.score - a.score)[0]
+    .filter((entry) => entry.score >= MIN_MATCH_SCORE)
+    .sort((a, b) => b.score - a.score || (b.candidate.rank ?? 0) - (a.candidate.rank ?? 0))[0]
 
-  if (!best || best.score < 0.45) return null
+  if (!best) return null
 
-  const albumId = best.candidate.album?.id
   const info: DeezerAlbumInfo = {
     title: best.candidate.album?.title,
     rank: best.candidate.rank
   }
+  let coverUrl = bestDeezerCover(best.candidate.album)
 
+  const albumId = best.candidate.album?.id
   if (albumId) {
     await sleep(DEEZER_DELAY_MS)
-    const album = await fetchJson<DeezerAlbumResponse>(`https://api.deezer.com/album/${albumId}`)
-    if (album) {
-      info.title = album.title ?? info.title
-      info.label = album.label?.trim() || undefined
-      info.releaseYear = deezerYear(album.release_date)
-      info.genre = album.genres?.data?.find((genre) => genre.name)?.name?.trim()
+    const details = await fetchJson<DeezerAlbumResponse>(`https://api.deezer.com/album/${albumId}`)
+    if (details) {
+      info.title = details.title ?? info.title
+      info.label = details.label?.trim() || undefined
+      info.releaseYear = deezerYear(details.release_date)
+      info.genre = details.genres?.data?.find((genre) => genre.name)?.name?.trim()
+      coverUrl = details.cover_xl ?? details.cover_big ?? details.cover_medium ?? coverUrl
     }
   }
 
-  return info
+  return {
+    info,
+    coverUrl,
+    verified: best.verified && (!ignoreArtist || best.albumMatch)
+  }
 }
 
 let itunesChain: Promise<unknown> = Promise.resolve()
@@ -227,11 +328,22 @@ function scheduleItunes<T>(task: () => Promise<T>): Promise<T> {
   return run
 }
 
-async function lookupItunes(title: string, artist: string): Promise<ItunesInfo | null> {
-  const term = encodeURIComponent(`${artist} ${title}`)
+function itunesArtwork(url?: string): string | undefined {
+  if (!url) return undefined
+  // Apple returns 100x100 thumbnails; request a larger version of the same art.
+  return url.replace(/\d+x\d+bb/, '600x600bb')
+}
+
+async function lookupItunes(
+  title: string,
+  artist: string,
+  album: string | null | undefined,
+  ignoreArtist = false
+): Promise<ItunesMatch | null> {
+  const term = encodeURIComponent(artist ? `${artist} ${title}` : title)
   const search = await scheduleItunes(() =>
     fetchJson<ItunesSearchResponse>(
-      `https://itunes.apple.com/search?term=${term}&entity=song&limit=8`
+      `https://itunes.apple.com/search?term=${term}&entity=song&limit=12`
     )
   )
   const candidates = search?.results ?? []
@@ -240,22 +352,35 @@ async function lookupItunes(title: string, artist: string): Promise<ItunesInfo |
   const best = candidates
     .map((candidate) => ({
       candidate,
-      score: matchScore(title, artist, candidate.trackName ?? '', candidate.artistName ?? '')
+      ...matchScore(
+        title,
+        artist,
+        album,
+        candidate.trackName ?? '',
+        candidate.artistName ?? '',
+        candidate.collectionName,
+        ignoreArtist
+      )
     }))
+    .filter((entry) => entry.score >= MIN_MATCH_SCORE)
     .sort((a, b) => b.score - a.score)[0]
 
-  if (!best || best.score < 0.45) return null
+  if (!best) return null
   const candidate = best.candidate
 
   return {
-    album: candidate.collectionName?.trim() || undefined,
-    albumArtist: (candidate.collectionArtistName ?? candidate.artistName)?.trim() || undefined,
-    genre: candidate.primaryGenreName?.trim() || undefined,
-    year: deezerYear(candidate.releaseDate),
-    trackNumber:
-      typeof candidate.trackNumber === 'number' && candidate.trackNumber > 0
-        ? candidate.trackNumber
-        : undefined
+    info: {
+      album: candidate.collectionName?.trim() || undefined,
+      albumArtist: (candidate.collectionArtistName ?? candidate.artistName)?.trim() || undefined,
+      genre: candidate.primaryGenreName?.trim() || undefined,
+      year: deezerYear(candidate.releaseDate),
+      trackNumber:
+        typeof candidate.trackNumber === 'number' && candidate.trackNumber > 0
+          ? candidate.trackNumber
+          : undefined
+    },
+    coverUrl: itunesArtwork(candidate.artworkUrl100),
+    verified: best.verified && (!ignoreArtist || best.albumMatch)
   }
 }
 
@@ -265,9 +390,11 @@ function buildPatch(
   itunes: ItunesInfo | null
 ): MetadataPatch {
   const patch: MetadataPatch = {}
-  const genre = itunes?.genre ?? deezer?.genre
-  const year = itunes?.year ?? deezer?.releaseYear
-  const album = itunes?.album ?? deezer?.title
+  // Prefer Deezer for genre/album because its album genres are more specific
+  // than the broad iTunes categories ("Dance", "Pop", ...).
+  const genre = deezer?.genre ?? itunes?.genre
+  const year = deezer?.releaseYear ?? itunes?.year
+  const album = deezer?.title ?? itunes?.album
   const label = deezer?.label
 
   if (!current.album && album) patch.album = album
@@ -288,75 +415,220 @@ function buildPatch(
   return patch
 }
 
+function isMissing(value: string | null | undefined): boolean {
+  return !value || value.trim() === ''
+}
+
+function needsOnlineMetadata(track: MetadataTrack): boolean {
+  return (
+    isMissing(track.genre) ||
+    !track.year ||
+    track.year <= 0 ||
+    isMissing(track.album) ||
+    isMissing(track.label)
+  )
+}
+
+interface LocalTags {
+  patch: MetadataPatch | null
+  picture?: { format: string; data: Uint8Array }
+}
+
+async function readLocalTags(filePath: string, includePicture: boolean): Promise<LocalTags> {
+  try {
+    const metadata = await parseFile(filePath, { duration: false, skipCovers: !includePicture })
+    const common = metadata.common
+    const genre = common.genres?.map((value) => value.trim()).filter(Boolean).join(', ')
+    const comment = common.comments?.map((value) => value.text?.trim()).filter(Boolean).join(' ')
+    const firstRating = common.rating?.[0]
+    const patch: MetadataPatch = {}
+    if (genre) patch.genre = genre
+    if (common.year && common.year > 0) patch.year = common.year
+    if (common.album?.trim()) patch.album = common.album.trim()
+    if (common.albumArtist?.trim()) patch.albumArtist = common.albumArtist.trim()
+    const label = common.labels?.[0]?.trim()
+    if (label) patch.label = label
+    if (typeof common.trackNumber === 'number' && common.trackNumber > 0) {
+      patch.trackNumber = common.trackNumber
+    }
+    if (firstRating?.rating != null) {
+      patch.rating = Math.max(0, Math.min(5, Math.round(firstRating.rating * 5)))
+    }
+    if (comment?.trim()) patch.comment = comment.trim()
+    return {
+      patch: Object.keys(patch).length > 0 ? patch : null,
+      picture: common.picture?.[0]
+    }
+  } catch {
+    return { patch: null }
+  }
+}
+
+function localPatchFor(current: MetadataTrack, local: MetadataPatch): MetadataPatch {
+  const patch: MetadataPatch = {}
+  if (!current.album && local.album) patch.album = local.album
+  if (!current.albumArtist && local.albumArtist) patch.albumArtist = local.albumArtist
+  if (!current.genre && local.genre) patch.genre = local.genre
+  if ((!current.year || current.year <= 0) && local.year) patch.year = local.year
+  if (!current.label && local.label) patch.label = local.label
+  if (!current.trackNumber && local.trackNumber) patch.trackNumber = local.trackNumber
+  if (!current.rating && local.rating) patch.rating = local.rating
+  if (!current.comment && local.comment) patch.comment = local.comment
+  return patch
+}
+
 /**
  * Completes a single track. Only missing fields are written, so metadata
- * edited by the user is never overwritten.
+ * edited by the user is never overwritten. Cover art is taken from the local
+ * file when present, otherwise from Deezer/iTunes.
  */
-export async function enrichTrackMetadata(trackId: string): Promise<boolean> {
+export async function enrichTrackMetadata(trackId: string): Promise<EnrichResult> {
   const current = getTrack(trackId) as unknown as (MetadataTrack & { filePath?: string | null }) | undefined
-  if (!current) return false
+  if (!current) return { metadata: false, artwork: false }
 
-  // 1) Fill from local file tags first (works offline, reliable for genre/year).
+  let metadataChanged = false
+  let artworkChanged = false
+
+  const needsArtwork = () => !current.artworkPath
+  const initialNeedsArtwork = needsArtwork()
+
+  // 1) Fill from local file tags/cover first (works offline and is reliable).
   if (current.filePath) {
-    const local = await readLocalTags(current.filePath)
-    if (local) {
-      const localPatch: MetadataPatch = {}
-      if (!current.album && local.album) localPatch.album = local.album
-      if (!current.albumArtist && local.albumArtist) localPatch.albumArtist = local.albumArtist
-      if (!current.genre && local.genre) localPatch.genre = local.genre
-      if ((!current.year || current.year <= 0) && local.year) localPatch.year = local.year
-      if (!current.label && local.label) localPatch.label = local.label
-      if (!current.trackNumber && local.trackNumber) localPatch.trackNumber = local.trackNumber
-      if (!current.rating && local.rating) localPatch.rating = local.rating
-      if (!current.comment && local.comment) localPatch.comment = local.comment
-      if (Object.keys(localPatch).length > 0) {
-        saveTrackMetadata(trackId, localPatch)
-        // refresh current view
-        const refreshed = getTrack(trackId) as unknown as (MetadataTrack & { filePath?: string | null }) | undefined
-        if (refreshed) Object.assign(current, refreshed)
+    const local = await readLocalTags(current.filePath, initialNeedsArtwork)
+    if (local.patch) {
+      const patch = localPatchFor(current, local.patch)
+      if (Object.keys(patch).length > 0) {
+        saveTrackMetadata(trackId, patch)
+        Object.assign(current, patch)
+        metadataChanged = true
+      }
+    }
+    if (initialNeedsArtwork && local.picture?.data?.length) {
+      const filename = await saveArtworkData(trackId, local.picture.data, local.picture.format)
+      if (filename) {
+        current.artworkPath = filename
+        artworkChanged = true
       }
     }
   }
 
-  const needsDeezer = !current.genre || !current.year || !current.rating || !current.label
-  const needsItunes = !current.album || !current.genre || !current.year
-  if (!needsDeezer && !needsItunes) return true
+  const artist = usableArtist(current.artist)
+  const onlineMetadata = needsOnlineMetadata(current)
+  const onlineArtwork = needsArtwork()
 
-  const deezer = needsDeezer ? await lookupDeezer(current.title, current.artist) : null
+  if (!onlineMetadata && !onlineArtwork) {
+    return { metadata: metadataChanged, artwork: artworkChanged }
+  }
 
-  // iTunes is only queried when Deezer could not complete the core fields;
-  // this keeps large library analyses fast and stays well within rate limits.
-  const stillNeedsItunes =
-    needsItunes &&
-    (!deezer ||
-      (!current.album && !deezer.title) ||
-      (!current.genre && !deezer.genre) ||
-      ((!current.year || current.year <= 0) && !deezer.releaseYear))
+  // 2) Look up Deezer first (rich album data and covers).
+  let deezer = await lookupDeezer(current.title, artist, current.album)
 
-  const itunes = stillNeedsItunes ? await lookupItunes(current.title, current.artist) : null
+  // If the strict artist+title search found nothing, retry title-only so a
+  // missing cover can still be recovered. These results never overwrite
+  // metadata unless the artist or album corroborates the match.
+  if (!deezer && onlineArtwork && artist) {
+    deezer = await lookupDeezer(current.title, '', current.album, true)
+  }
 
-  const patch = buildPatch(current, deezer, itunes)
-  if (Object.keys(patch).length === 0) return false
+  const deezerVerified = deezer?.verified ? deezer.info : null
 
-  saveTrackMetadata(trackId, patch)
-  return true
+  // 3) iTunes only when Deezer could not complete (rate limited on purpose).
+  const stillNeedsCore =
+    onlineMetadata &&
+    (!deezerVerified ||
+      (!current.album && !deezerVerified.title) ||
+      (!current.genre && !deezerVerified.genre) ||
+      ((!current.year || current.year <= 0) && !deezerVerified.releaseYear))
+  const neededCover = onlineArtwork && !deezer?.coverUrl
+
+  let itunes: ItunesMatch | null = null
+  if (stillNeedsCore || neededCover) {
+    itunes = await lookupItunes(current.title, artist, current.album)
+    if (!itunes && (neededCover || stillNeedsCore) && artist) {
+      itunes = await lookupItunes(current.title, '', current.album, true)
+    }
+  }
+
+  const itunesVerified = itunes?.verified ? itunes.info : null
+
+  if (onlineMetadata) {
+    const patch = buildPatch(current, deezerVerified, itunesVerified)
+    if (Object.keys(patch).length > 0) {
+      saveTrackMetadata(trackId, patch)
+      Object.assign(current, patch)
+      metadataChanged = true
+    }
+  }
+
+  if (onlineArtwork) {
+    const coverUrl = deezer?.coverUrl ?? itunes?.coverUrl
+    if (coverUrl) {
+      const filename = await downloadArtwork(trackId, coverUrl)
+      if (filename) {
+        current.artworkPath = filename
+        artworkChanged = true
+      }
+    }
+    // Even when no cover was found, remember the attempt so repeated analyses
+    // don't hammer the APIs for tracks the catalogues don't know.
+    markArtworkAttempt(trackId)
+  }
+
+  return { metadata: metadataChanged, artwork: artworkChanged }
+}
+
+export interface MetadataEnrichmentSummary {
+  metadata: number
+  artwork: number
 }
 
 export async function enrichTracksMetadata(
   tracks: MetadataTrack[],
   onProgress?: (index: number, total: number, track: MetadataTrack) => void
-): Promise<number> {
-  let completed = 0
-  for (let index = 0; index < tracks.length; index += 1) {
-    const track = tracks[index]
-    if (!track) continue
-    onProgress?.(index, tracks.length, track)
-    try {
-      if (await enrichTrackMetadata(track.id)) completed += 1
-    } catch {
-      // Network failures must never break the analysis run.
+): Promise<MetadataEnrichmentSummary> {
+  let metadata = 0
+  let artwork = 0
+  let failures = 0
+  let cursor = 0
+
+  const worker = async (): Promise<void> => {
+    while (cursor < tracks.length) {
+      const index = cursor++
+      const track = tracks[index]
+      if (!track) continue
+      onProgress?.(index, tracks.length, track)
+      try {
+        const result = await enrichTrackMetadata(track.id)
+        if (result.metadata) metadata += 1
+        if (result.artwork) artwork += 1
+      } catch (error) {
+        failures += 1
+        logWarn('[metadata] No se pudo completar la pista', track.title, error)
+      }
     }
-    await sleep(DEEZER_DELAY_MS)
   }
-  return completed
+
+  await Promise.all(
+    Array.from({ length: Math.min(METADATA_CONCURRENCY, tracks.length) }, () => worker())
+  )
+
+  logInfo('[metadata] Pasada completada', {
+    tracks: tracks.length,
+    metadata,
+    artwork,
+    failures
+  })
+
+  return { metadata, artwork }
+}
+
+/** Finds and downloads covers for tracks that don't have one yet. */
+export async function backfillMissingArtwork(
+  limit = 40
+): Promise<MetadataEnrichmentSummary & { checked: number }> {
+  const tracks = getTracksMissingArtwork(limit)
+  if (tracks.length === 0) return { checked: 0, metadata: 0, artwork: 0 }
+  logInfo('[metadata] Buscando carátulas faltantes', { tracks: tracks.length })
+  const summary = await enrichTracksMetadata(tracks)
+  return { checked: tracks.length, ...summary }
 }

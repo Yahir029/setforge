@@ -56,6 +56,7 @@ const library: LibraryApi = {
   incrementPlayCount: (id) => ipcRenderer.invoke('library:increment-play-count', id),
   analyzeTracks: (ids = null, force = false, options) =>
     ipcRenderer.invoke('library:analyze-tracks', ids, force, options),
+  backfillArtwork: (limit) => ipcRenderer.invoke('library:backfill-artwork', limit),
   addCuePoint: (trackId, position, label, color) =>
     ipcRenderer.invoke('library:add-cue', trackId, position, label, color),
   updateCuePoint: (id, patch) => ipcRenderer.invoke('library:update-cue', id, patch),
@@ -71,7 +72,9 @@ const library: LibraryApi = {
   onImportProgress: (listener) =>
     subscribe<ImportProgress>('library:import-progress', listener),
   onAnalysisProgress: (listener) =>
-    subscribe<AnalysisProgress>('library:analysis-progress', listener)
+    subscribe<AnalysisProgress>('library:analysis-progress', listener),
+  onLibraryChanged: (listener) =>
+    subscribe<string>('library:library-changed', listener)
 }
 
 const playlists: PlaylistApi = {
