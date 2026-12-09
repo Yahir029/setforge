@@ -720,6 +720,7 @@ export default function SettingsPage({
           <Toggle title="Reproducción automática" hint="Inicia la reproducción al abrir un track." checked={settings.autoPlay} onChange={(v) => patch({ autoPlay: v })} />
           <Toggle title="Bloquear reproducción en pausa" hint="No disponible en esta versión." checked={settings.gatePlaybackWhenPaused} onChange={(v) => patch({ gatePlaybackWhenPaused: v })} disabled />
           <Toggle title="Cuantizar cues (snap a la rejilla)" checked={settings.quantizeCues} onChange={(v) => patch({ quantizeCues: v })} />
+          <Toggle title="Subir versión ligera a Google Drive" hint="Convierte tus canciones a MP3 192kbps y las sube a Drive para acceder desde cualquier dispositivo" checked={settings.uploadAudioToDrive} onChange={(v) => patch({ uploadAudioToDrive: v })} />
           <SelectRow title="Mostrar añadidos recientemente" value={settings.showRecentlyAdded} options={['1 day', '1 week', '1 month', 'Never']} onChange={(v) => patch({ showRecentlyAdded: v })} />
           <FolderRow
             title="Música descargada"

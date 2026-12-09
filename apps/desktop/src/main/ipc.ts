@@ -15,7 +15,7 @@ import { rename, rm, unlink, readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import type { CueKind, CuePoint, Track } from '@setforge/core'
+import { APP_VERSION, type CueKind, type CuePoint, type Track } from '@setforge/core'
 import type {
   CloudStatus,
   CuePatch,
@@ -291,7 +291,7 @@ function buildRekordboxXML(groups: Array<{ name: string; tracks: Track[] }>): {
   const lines: string[] = []
   lines.push('<?xml version="1.0" encoding="UTF-8"?>')
   lines.push('<DJ_PLAYLISTS Version="1.0.0">')
-  lines.push('  <PRODUCT Name="SetForge" Version="0.1.0" Company="SetForge"/>')
+  lines.push(`  <PRODUCT Name="SetForge" Version="${APP_VERSION}" Company="SetForge"/>`)
   lines.push(`  <COLLECTION Entries="${collection.length}">`)
   for (const track of collection) {
     const extension = (track.filePath ?? '').split('.').pop()?.toUpperCase() || 'Audio'
@@ -1499,6 +1499,16 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('cloud:status', async (): Promise<CloudStatus> => cloudSync.status())
 
   ipcMain.handle('cloud:config', async () => cloudSync.status().config ?? loadFirebaseConfig())
+
+  ipcMain.handle('cloud:upload-audio-to-drive', async (_event, trackId: string, quality?: 'low' | 'medium' | 'high') => {
+    try {
+      const result = await cloudSync.uploadAudioToDrive(trackId, quality ?? 'medium')
+      return result
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'error desconocido'
+      return { success: false, error: message }
+    }
+  })
 
   ipcMain.handle('cloud:sign-in-google', async (_event, idToken: unknown, driveAccessToken: unknown) => {
     if (typeof idToken !== 'string' || idToken.trim() === '') {

@@ -1,6 +1,8 @@
+import corePackage from '../package.json'
+
 export const APP_NAME = 'SetForge'
 export const APP_ID = 'com.setforge.app'
-export const APP_VERSION = '0.1.0'
+export const APP_VERSION = corePackage.version
 export const APP_TAGLINE = 'Your DJ library, everywhere.'
 
 export type TrackId = string

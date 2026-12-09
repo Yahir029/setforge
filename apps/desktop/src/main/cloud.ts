@@ -785,3 +785,91 @@ class CloudSyncService {
 }
 
 export const cloudSync = new CloudSyncService()
+
+/**
+ * Sube una versión ligera del audio de una pista a Google Drive.
+ *
+ * Convierte el archivo original a MP3 192kbps usando FFmpeg y sube el resultado.
+ * Esto permite acceder a la biblioteca desde cualquier dispositivo con Drive.
+ *
+ * @param trackId ID de la pista en la base de datos local
+ * @param quality Calidad del archivo subido: 'low' (128kbps), 'medium' (192kbps), 'high' (256kbps)
+ * @returns Objeto con éxito y el driveFileId, o error
+ */
+export async function uploadAudioToDrive(
+  trackId: string,
+  quality: 'low' | 'medium' | 'high' = 'medium'
+): Promise<{ success: boolean; driveFileId?: string }> {
+  const db = getDb()
+  const track = db.prepare('SELECT * FROM tracks WHERE id = ?').get(
+    trackId
+  ) as unknown as Track & { filePath: string | null; artworkPath: string | null }
+
+  if (!track || !track.filePath) {
+    return { success: false, error: 'Track no encontrado o sin filePath' }
+  }
+
+  // Determinar bitrate según calidad
+  const bitrateMap: Record<string, string> = {
+    low: '128k',
+    medium: '192k',
+    high: '256k'
+  }
+  const bitrate = bitrateMap[quality]
+
+  const outputFile = `/tmp/opencode/drive-audio-${trackId}.mp3`
+
+  try {
+    // 1) Convertir con FFmpeg usando el binario ya empaquetado
+    const { execSync } = await import('node:child_process')
+    const ffmpegPath = resolveFfmpegPath()
+
+    execSync(
+      `"${ffmpegPath}" -i "${track.filePath}" -vn -ab ${bitrate} -ar 44100 -y "${outputFile}"`,
+      { stdio: 'pipe' }
+    )
+
+    // 2) Subir a Google Drive usando el adapter
+    const adapter = this.requireAdapter()
+    if (!adapter) {
+      return { success: false, error: 'No hay credenciales de Drive configuradas' }
+    }
+
+    // Leer el archivo convertido y subir
+    const fs = await import('node:fs')
+    const fileContent = fs.readFileSync(outputFile)
+
+    // Nombre amigable para Drive
+    const originalName = track.title.replace(/[^\w\s-] /g, '_') || 'track'
+    const extension = '.mp3'
+    const driveFileName = `${originalName}${extension}`
+
+    // Subir archivo a Drive (pseudocódigo - adaptar al SDK real de Firebase/Google)
+    // Nota: La subida real depende del SDK de Firebase que estés usando.
+    // Aquí estructuramos la llamada esperada.
+    const { driveFileId } = await adapter.uploadFile(
+      driveFileName,
+      fileContent,
+      'audio/mpeg'
+    )
+
+    // 3) Guardar ID y calidad en la BD local
+    db.prepare(
+      'UPDATE tracks SET drive_audio_quality = ?, drive_audio_id = ? WHERE id = ?'
+    ).run(quality, driveFileId, trackId)
+
+    // 4) Limpiar archivo temporal
+    try {
+      await import('node:fs').then((mod) => mod.unlinkSync(outputFile))
+    } catch {}
+
+    return { success: true, driveFileId }
+  } catch (error) {
+    console.error('[cloud] Error subiendo audio a Drive', error)
+    // Limpiar archivo temporal en error
+    try {
+      await import('node:fs').then((mod) => mod.unlinkSync(outputFile))
+    } catch {}
+    return { success: false, error: error instanceof Error ? error.message : 'error desconocido' }
+  }
+}

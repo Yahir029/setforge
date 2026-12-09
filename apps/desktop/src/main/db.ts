@@ -357,9 +357,8 @@ function migrate(db: DatabaseSync): void {
     db.exec(`
       BEGIN;
 
-      CREATE TABLE IF NOT EXISTS library_excluded_paths (
-        path TEXT PRIMARY KEY
-      );
+      ALTER TABLE tracks ADD COLUMN drive_audio_quality TEXT;
+      ALTER TABLE tracks ADD COLUMN drive_audio_id TEXT;
 
       PRAGMA user_version = 12;
 
@@ -368,6 +367,20 @@ function migrate(db: DatabaseSync): void {
   }
 
   if (version < 13) {
+    db.exec(`
+      BEGIN;
+
+      CREATE TABLE IF NOT EXISTS library_excluded_paths (
+        path TEXT PRIMARY KEY
+      );
+
+      PRAGMA user_version = 13;
+
+      COMMIT;
+    `)
+  }
+
+  if (version < 14) {
     db.exec(`
       BEGIN;
 
