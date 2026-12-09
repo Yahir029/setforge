@@ -8,7 +8,7 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** Phase 5 — Firebase cloud sync (in progress).
+**Status:** v0.1.1 — Bugfix release: Windows FFmpeg, automatic artwork, faster imports.
 
 ## What works today
 
@@ -25,6 +25,14 @@ to your DJ software.
 - Playback of the original file with a seekable waveform and playhead.
 - Hot cue points: create at the playhead, jump to a cue, delete.
 - Double-click a track to reveal it in the file manager.
+- **Artwork auto-backfill:** missing covers are searched and assigned automatically
+  at startup and from **Herramientas › Carátulas faltantes** (local embedded → Deezer → iTunes).
+- 7-day retry cache prevents hammering APIs on previously failed lookups.
+- Metadata enrichment with album-aware scoring; prefers Deezer genre/album over iTunes.
+- Metadata enriched: genre, year, label, album, rating, comments and cover art.
+- Analysis results: BPM, musical key, Camelot, energy, waveform, beat offset.
+- Cloud sync via Firebase: playlists and cue points per user, local-first SQLite outbox.
+- Track files stay local because paths are device-specific.
 
 ![Track detail with waveform and cue points](docs/screenshot.png)
 
@@ -55,7 +63,20 @@ Library data lives in the Electron user-data folder:
 - macOS: `~/Library/Application Support/SetForge/setforge.db`
 - Windows: `%APPDATA%\SetForge\setforge.db`
 
-## Requirements
+## 📦 Release notes v0.1.1
+
+- **Windows:** el instalador ahora incluye el binario correcto de FFmpeg para Windows. La versión 0.1.0 traía un binario de Linux, por lo que el análisis de BPM/clave fallaba.
+- **Importación más rápida en Windows:** ya no se calcula el SHA-256 completo de cada archivo durante la importación.
+- **Carátulas automáticas:** las pistas sin artwork se completan solas al iniciar y desde Herramientas › Carátulas faltantes, usando la portada local, Deezer e iTunes.
+- **Metadatos más precisos:** mejor coincidencia de álbum/artista, reintento de carátulas fallidas después de 7 días y registro de errores de análisis.
+- La vista de biblioteca se actualiza cuando llegan carátulas en segundo plano.
+- Corrección de empaquetado: el worker de análisis ya no carga todo el Electron al iniciar.
+
+## Release v0.1.0 ⚠️
+
+> **No uses esta versión en Windows.** El instalador incluye por error el binario de FFmpeg de Linux; el análisis de BPM/clave falla. Descarga **v0.1.1** para Windows.
+
+## Requisitos
 
 - Node.js 22+
 - npm 10+
@@ -70,32 +91,32 @@ npm run typecheck    # typecheck every workspace
 npm run package      # package the app for the current OS
 ```
 
-## Structure
+## Estructura
 
 ```
 apps/
-  desktop/           Electron main, preload and renderer
+  desktop/           Electron main, preload y renderer
 packages/
-  core/              Domain model, types and shared helpers
-  audio/             DSP analysis engine (FFmpeg decode, tempo, key, waveform)
-  exporters/         Export adapters (M3U, Rekordbox, Traktor, ...)
-  sync/              Local-first sync layer (Firebase adapter)
+  core/              Dominio, tipos y helpers compartidos
+  audio/             Motor DSP de análisis (FFmpeg decode, tempo, key, waveform)
+  exporters/         Exportadores (M3U, Rekordbox, Traktor, ...)
+  sync/              Capa sync local-first (Firebase adapter)
 ```
 
 ## Roadmap
 
-- [x] Phase 0 — monorepo, Electron shell, design foundation
-- [x] Phase 1 — library import, SQLite, metadata and artwork
-- [x] Phase 2 — BPM/key/energy analysis, waveform, playback and cue points
-- [x] Phase 3 — playlists, smart playlists, search and duplicates
-- [x] Phase 4 — export to M3U, Rekordbox XML and Traktor NML
-- [ ] Phase 5 — Firebase auth and real-time sync (outbox + worker done)
+- [x] Phase 0 — monorepo, Electron shell, diseño
+- [x] Phase 1 — biblioteca import, SQLite, metadata y artwork
+- [x] Phase 2 — BPM/key/energy analysis, waveform, playback y cue points
+- [x] Phase 3 — playlists, smart playlists, search y duplicados
+- [x] Phase 4 — export a M3U, Rekordbox XML y Traktor NML
+- [x] Phase 5 — Firebase auth y sync en tiempo real (outbox + worker)
 - [ ] Phase 6 — advanced exports (Engine DJ, Serato, Pioneer USB)
-- [ ] Phase 7 — mobile app with offline library
-- [ ] Phase 8 — playlist matcher and polish
+- [ ] Phase 7 — mobile app con offline library
+- [ ] Phase 8 — playlist matcher y pulido
 
-## Name
+## Nombre
 
-- Primary domain: `setforge.com` (available at the time of writing)
-- Thematic domain: `setforge.dj` (available)
+- Dominio principal: `setforge.com` (disponible al momento de escribir)
+- Dominio temático: `setforge.dj` (disponible)
 - Bundle/app id: `com.setforge.app`
