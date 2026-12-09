@@ -11,6 +11,7 @@ import {
 } from '@setforge/core'
 import type { LibraryStats, PlaylistFolderSummary, PlaylistSummary, Track } from '@setforge/core'
 import type {
+  AccessStatus,
   AnalysisProgress,
   CloudStatus,
   CloudSyncProgress,
@@ -23,27 +24,47 @@ import ImportPage from './ImportPage'
 import CollectionSidebar from './CollectionSidebar'
 import type { CollectionKind } from './CollectionSidebar'
 import PlaylistPanel from './PlaylistPanel'
+import SmartPlaylistModal from './SmartPlaylistModal'
 import SettingsPage from './SettingsPage'
+import ToolsPage from './ToolsPage'
 import TrackDetail from './TrackDetail'
+import { loadSettings } from './settings'
+
+function sortPlaylistsForUi<T extends { name: string; createdAt?: string }>(items: T[]): T[] {
+  const s = loadSettings()
+  if (!s.orderPlaylistsAlphanumerically) return items
+  return [...items].sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }))
+}
+
+
+const TRACK_COLORS = [
+  '#ff2d78','#ff5ea8','#ff7ac8','#c084fc','#a855f7','#7c3aed','#6366f1','#3b82f6','#38bdf8',
+  '#22d3ee','#2dd4bf','#34d399','#4ade80','#a3e635','#facc15','#fbbf24','#fb923c','#f97316',
+  '#ef4444','#f87171','#94a3b8','#e5e7eb'
+]
 
 type IconName =
   | 'library'
   | 'playlist'
   | 'track'
-  | 'sync'
   | 'import'
   | 'export'
+  | 'tools'
   | 'settings'
   | 'search'
   | 'folder'
   | 'heart'
+  | 'sync'
 
 /**
  * Google sign-in needs a browser context, so the popup runs in the renderer.
  * The resulting ID token is handed to the main process, where Firebase Auth
  * and Firestore live.
  */
-async function requestGoogleIdToken(config: FirebaseSyncConfig): Promise<string> {
+async function requestGoogleIdToken(
+  config: FirebaseSyncConfig,
+  loginHint?: string | null
+): Promise<{ idToken: string; driveAccessToken: string | null }> {
   // Load the Firebase Auth SDK only when the user chooses Google sign-in.
   const [{ getApps, initializeApp }, { getAuth, GoogleAuthProvider, signInWithPopup }] =
     await Promise.all([import('firebase/app'), import('firebase/auth')])
@@ -52,21 +73,24 @@ async function requestGoogleIdToken(config: FirebaseSyncConfig): Promise<string>
     initializeApp(config, 'setforge-renderer')
   const auth = getAuth(app)
   const provider = new GoogleAuthProvider()
-  provider.setCustomParameters({ prompt: 'select_account' })
+  provider.addScope('https://www.googleapis.com/auth/drive.appdata')
+  provider.setCustomParameters({
+    prompt: 'select_account',
+    ...(loginHint ? { login_hint: loginHint } : {})
+  })
   const result = await signInWithPopup(auth, provider)
   const credential = GoogleAuthProvider.credentialFromResult(result)
   if (!credential?.idToken) {
     throw new Error('Google no devolvió un token de identidad.')
   }
-  return credential.idToken
+  return { idToken: credential.idToken, driveAccessToken: credential.accessToken ?? null }
 }
 
 type NavId =
   | 'library'
-  | 'tracks'
-  | 'sync'
   | 'import'
   | 'export'
+  | 'tools'
   | 'settings'
 
 interface NavItem {
@@ -130,6 +154,11 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
       <path d="M12 16V3" />
       <path d="m7 8 5-5 5 5" />
       <path d="M5 21h14" />
+    </>
+  ),
+  tools: (
+    <>
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
     </>
   ),
   settings: (
@@ -208,21 +237,6 @@ const NAV_ITEMS: NavItem[] = [
     description: 'Importa, analiza y organiza todos tus tracks en un solo lugar.'
   },
   {
-    id: 'tracks',
-    label: 'Tracks',
-    icon: 'track',
-    phase: 'Fase 2',
-    description: 'Waveforms, BPM, tonalidad, energía y cue points por track.'
-  },
-  {
-    id: 'sync',
-    label: 'Sync',
-    icon: 'sync',
-    soon: 'Fase 5',
-    phase: 'Fase 5',
-    description: 'Sincronización en tiempo real entre equipos y móvil con Firebase.'
-  },
-  {
     id: 'import',
     label: 'Importar',
     icon: 'import',
@@ -237,6 +251,13 @@ const NAV_ITEMS: NavItem[] = [
     description: 'M3U8, Rekordbox XML, Traktor NML y exportación a USB.'
   },
   {
+    id: 'tools',
+    label: 'Herramientas',
+    icon: 'tools',
+    phase: 'Fase 4',
+    description: 'Limpieza, organización y reparación avanzada de la biblioteca.'
+  },
+  {
     id: 'settings',
     label: 'Ajustes',
     icon: 'settings',
@@ -244,46 +265,6 @@ const NAV_ITEMS: NavItem[] = [
     description: 'Rutas de música, apariencia, cuenta y preferencias de análisis.'
   }
 ]
-
-function StatsGrid({ stats }: { stats: LibraryStats }): ReactNode {
-  const analyzedPercent =
-    stats.tracks > 0 ? Math.round((stats.analyzed / stats.tracks) * 100) : 0
-
-  const items = [
-    {
-      label: 'Tracks',
-      value: stats.tracks.toLocaleString('es-MX'),
-      hint: stats.tracks === 0 ? 'sin importar todavía' : 'en la biblioteca'
-    },
-    {
-      label: 'Playlists',
-      value: stats.playlists.toLocaleString('es-MX'),
-      hint: stats.playlists === 0 ? 'crea la primera' : 'listas guardadas'
-    },
-    {
-      label: 'Analizadas',
-      value: `${analyzedPercent}%`,
-      hint: `${stats.analyzed.toLocaleString('es-MX')} con BPM y key`
-    },
-    {
-      label: 'Duplicados',
-      value: '—',
-      hint: 'checker pendiente'
-    }
-  ]
-
-  return (
-    <section className="stats" aria-label="Resumen de la biblioteca">
-      {items.map((item) => (
-        <article className="stat" key={item.label}>
-          <span className="stat-label">{item.label}</span>
-          <strong className="stat-value">{item.value}</strong>
-          <span className="stat-hint">{item.hint}</span>
-        </article>
-      ))}
-    </section>
-  )
-}
 
 function formatAddedDate(iso?: string): string {
   if (!iso) return '—'
@@ -335,11 +316,16 @@ function TrackTable({
   selectedIds,
   title = 'Tracks',
   description,
+  emptyMessage,
   onSelect,
+  onOpen,
   onToggleSelect,
   onToggleAll,
   onReveal,
-  onLoadMore
+  onLoadMore,
+  onTrackContextMenu,
+  onToggleFavourite,
+  onDownloadTrack
 }: {
   tracks: Track[]
   total: number
@@ -348,11 +334,16 @@ function TrackTable({
   selectedIds: string[]
   title?: string
   description?: string
+  emptyMessage?: string
   onSelect: (id: string) => void
+  onOpen: (id: string) => void
   onToggleSelect: (id: string) => void
   onToggleAll: (checked: boolean) => void
   onReveal: (id: string) => void
   onLoadMore: () => void
+  onTrackContextMenu?: (track: Track, x: number, y: number) => void
+  onToggleFavourite?: (track: Track) => void
+  onDownloadTrack?: (id: string) => void
 }): ReactNode {
   const allVisibleSelected =
     tracks.length > 0 && tracks.every((track) => selectedIds.includes(track.id))
@@ -364,7 +355,7 @@ function TrackTable({
           <h3>{title}</h3>
           <p>
             {description ??
-              `${total.toLocaleString('es-MX')} ${total === 1 ? 'track' : 'tracks'} en tu biblioteca · clic para detalles · doble clic para mostrar en la carpeta`}
+              `${total.toLocaleString('es-MX')} ${total === 1 ? 'track' : 'tracks'} en tu biblioteca · clic para seleccionar · doble clic para reproducir`}
           </p>
         </div>
         <span className="counter">{tracks.length.toLocaleString('es-MX')} visibles</span>
@@ -404,9 +395,20 @@ function TrackTable({
               <tr
                 key={track.id}
                 className={selectedId === track.id ? 'selected' : undefined}
-                title={track.filePath}
+                title={track.filePath ?? 'Track en la nube'}
                 onClick={() => onSelect(track.id)}
-                onDoubleClick={() => onReveal(track.id)}
+                onDoubleClick={() => onOpen(track.id)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    onOpen(track.id)
+                  }
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  onSelect(track.id)
+                  onTrackContextMenu?.(track, event.clientX, event.clientY)
+                }}
               >
                 <td className="col-status">
                   <span className="status-dot" aria-hidden="true" />
@@ -428,16 +430,51 @@ function TrackTable({
                 <td className="col-heart">
                   <button
                     type="button"
-                    className={`heart-btn${(track.rating ?? 0) > 0 ? ' active' : ''}`}
+                    className={`heart-btn${track.isFavourite ? ' active' : ''}`}
                     aria-label={`Marcar favorita ${track.title}`}
-                    onClick={(event) => event.stopPropagation()}
+                    aria-pressed={Boolean(track.isFavourite)}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onToggleFavourite?.(track)
+                    }}
                   >
                     <Icon name="heart" size={13} />
                   </button>
                 </td>
                 <td className="col-added">{formatAddedDate(track.addedAt)}</td>
                 <td>
-                  <span className="track-title">{track.title}</span>
+                  <span className="track-title">
+                    {track.trackColor ? (
+                      <span
+                        className="track-color-indicator"
+                        style={{ background: track.trackColor }}
+                        title="Color del track"
+                      />
+                    ) : null}
+                    {track.title}
+                    {!track.filePath && track.driveFileId ? (
+                      <>
+                        <span className="track-cloud-badge" title="En la nube (no descargado)">
+                          ☁
+                        </span>
+                        <button
+                          type="button"
+                          className="track-cloud-download"
+                          title="Descargar desde la nube"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            onDownloadTrack?.(track.id)
+                          }}
+                        >
+                          Descargar
+                        </button>
+                      </>
+                    ) : track.filePath && track.driveFileId ? (
+                      <span className="track-downloaded-badge" title="Descargado (disponible localmente)">
+                        ●
+                      </span>
+                    ) : null}
+                  </span>
                 </td>
                 <td className="track-artist">{track.artist}</td>
                 <td className="col-album track-dim">{track.album ?? '—'}</td>
@@ -449,7 +486,11 @@ function TrackTable({
                     style={{ color: keyColor(track.camelotKey ?? track.musicalKey) }}
                     title={track.musicalKey ?? undefined}
                   >
-                    {track.camelotKey ?? track.musicalKey ?? '—'}
+                    {(() => {
+                      const fmt = loadSettings().keyDisplayFormat
+                      if (fmt === 'Classic') return track.musicalKey ?? track.camelotKey ?? '—'
+                      return track.camelotKey ?? track.musicalKey ?? '—'
+                    })()}
                   </span>
                 </td>
                 <td className="col-rating">
@@ -471,6 +512,10 @@ function TrackTable({
         </table>
       </div>
 
+      {!loading && tracks.length === 0 ? (
+        <div className="library-empty-state">{emptyMessage ?? 'No hay tracks para mostrar.'}</div>
+      ) : null}
+
       {tracks.length < total ? (
         <div className="load-more">
           <button className="btn btn-ghost" type="button" onClick={onLoadMore} disabled={loading}>
@@ -484,13 +529,175 @@ function TrackTable({
   )
 }
 
-function EmptyLibrary({
-  onImport,
-  importing
+function TrackDeleteDialog({
+  tracks,
+  isCloudSynced,
+  onClose,
+  onConfirm
 }: {
-  onImport: () => void
-  importing: boolean
+  tracks: Track[]
+  isCloudSynced: boolean
+  onClose: () => void
+  onConfirm: (opts: { cloud: boolean; deleteFile: boolean }) => Promise<void>
 }): ReactNode {
+  return (
+    <DeleteConfirmDialog
+      title={tracks.length === 1 ? 'Eliminar track' : `Eliminar ${tracks.length} tracks`}
+      label={
+        tracks.length === 1
+          ? <><strong>{tracks[0].title}</strong> — {tracks[0].artist}</>
+          : <><strong>{tracks.length} tracks seleccionados</strong></>
+      }
+      isCloudSynced={isCloudSynced}
+      showFileStep
+      onClose={onClose}
+      onConfirm={onConfirm}
+    />
+  )
+}
+
+function DeleteConfirmDialog({
+  title,
+  label,
+  isCloudSynced,
+  showFileStep,
+  onClose,
+  onConfirm
+}: {
+  title: string
+  label: ReactNode
+  isCloudSynced: boolean
+  showFileStep: boolean
+  onClose: () => void
+  onConfirm: (opts: { cloud: boolean; deleteFile: boolean }) => Promise<void>
+}): ReactNode {
+  const [step, setStep] = useState<'choice' | 'cloud-file'>('choice')
+  const [cloud, setCloud] = useState(false)
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+        <h3>{title}</h3>
+        <p className="modal-copy">{label}</p>
+        {step === 'choice' ? (
+          <>
+            <p className="modal-copy">¿Dónde quieres eliminarlo?</p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => void onConfirm({ cloud: false, deleteFile: false })}
+              >
+                Solo local
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!isCloudSynced}
+                title={!isCloudSynced ? 'Inicia sesión y sincroniza para eliminar en la nube' : undefined}
+                onClick={() => {
+                  if (showFileStep) {
+                    setCloud(true)
+                    setStep('cloud-file')
+                  } else {
+                    void onConfirm({ cloud: true, deleteFile: false })
+                  }
+                }}
+              >
+                Nube y local
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={onClose}>
+                Cancelar
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="modal-copy">Al eliminar de la nube, ¿quieres conservar el archivo local?</p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => void onConfirm({ cloud, deleteFile: false })}
+              >
+                Conservar archivo local
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void onConfirm({ cloud, deleteFile: true })}
+              >
+                Borrar de ambos
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={() => setStep('choice')}>
+                Atrás
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function FolderDeleteDialog({
+  node,
+  tracks,
+  isCloudSynced,
+  onClose,
+  onConfirm
+}: {
+  node: LibraryFolder
+  tracks: Track[]
+  isCloudSynced: boolean
+  onClose: () => void
+  onConfirm: (opts: { mode: 'app' | 'app+device' | 'cloud-only' | 'remove-local' }) => Promise<void>
+}): ReactNode {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+        <h3>Eliminar carpeta</h3>
+        <p className="modal-copy">
+          <strong>{node.name}</strong> — {tracks.length.toLocaleString('es-MX')} track(s)
+        </p>
+        <p className="modal-copy">
+          Las canciones se eliminarán de la app{isCloudSynced ? ' y de la nube' : ''}, pero no del dispositivo.
+        </p>
+        <div className="modal-actions">
+          <button type="button" className="btn btn-ghost" onClick={() => void onConfirm({ mode: 'app' })}>
+            Solo de la app
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => void onConfirm({ mode: 'app+device' })}>
+            También borrar carpeta del dispositivo
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={!isCloudSynced}
+            title={!isCloudSynced ? 'Requiere conexión a la nube' : 'Temporal: solo para pruebas'}
+            onClick={() => void onConfirm({ mode: 'cloud-only' })}
+          >
+            Solo borrar en nube (prueba)
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={!isCloudSynced}
+            title={!isCloudSynced ? 'Requiere conexión a la nube' : 'Quita archivo local, mantiene en nube para probar descarga'}
+            onClick={() => void onConfirm({ mode: 'remove-local' })}
+          >
+            Quitar local, mantener nube (prueba)
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancelar
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function EmptyLibrary(): ReactNode {
   return (
     <>
       <section className="hero">
@@ -501,18 +708,10 @@ function EmptyLibrary({
           </span>
           <h2>Tu biblioteca, forjada.</h2>
           <p>
-            Elige una carpeta y SetForge leerá tags, carátulas y duración. Todo se guarda
-            en SQLite en tu equipo; nada se sube a la nube todavía.
+            Importa tus carpetas desde la pestaña <strong>Import</strong>. SetForge leerá
+            tags, carátulas y duración. Todo se guarda en SQLite en tu equipo.
           </p>
           <div className="hero-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={onImport}
-              disabled={importing}
-            >
-              {importing ? 'Importando…' : 'Elegir carpeta'}
-            </button>
             <span className="hero-note">MP3 · FLAC · WAV · AIFF · M4A · OGG · OPUS</span>
           </div>
         </div>
@@ -588,6 +787,7 @@ function ImportProgressCard({ progress }: { progress: ImportProgress }): ReactNo
 
 function AnalysisProgressCard({ progress }: { progress: AnalysisProgress }): ReactNode {
   const starting = progress.phase === 'starting'
+  const metadata = progress.phase === 'metadata'
   const percent =
     progress.total > 0 ? Math.round((progress.index / progress.total) * 100) : 0
 
@@ -600,9 +800,15 @@ function AnalysisProgressCard({ progress }: { progress: AnalysisProgress }): Rea
               ? 'Preparando el análisis…'
               : progress.phase === 'done'
                 ? 'Análisis completado'
-                : `Analizando ${progress.index.toLocaleString('es-MX')} / ${progress.total.toLocaleString('es-MX')}`}
+                : metadata
+                  ? `Completando metadatos ${progress.index.toLocaleString('es-MX')} / ${progress.total.toLocaleString('es-MX')}`
+                  : `Analizando ${progress.index.toLocaleString('es-MX')} / ${progress.total.toLocaleString('es-MX')}`}
           </strong>
-          <span>{progress.title ?? 'BPM, tonalidad, energía y waveform'}</span>
+          <span>
+            {metadata
+              ? progress.title ?? 'Género, año, sello, rating y comentarios'
+              : 'BPM, tonalidad, energía y waveform'}
+          </span>
         </div>
         <span className="counter">{starting ? '—' : `${percent}%`}</span>
       </div>
@@ -658,6 +864,7 @@ function Placeholder({ item }: { item: NavItem }): ReactNode {
 
 export default function App(): ReactNode {
   const [active, setActive] = useState<NavId>('library')
+  const [settingsSection, setSettingsSection] = useState<'account' | 'cloud' | 'stats' | 'advanced' | 'downloads' | 'backups' | 'support' | 'keyboard' | 'reset'>('account')
   const [query, setQuery] = useState('')
   const [tracks, setTracks] = useState<Track[]>([])
   const [total, setTotal] = useState(0)
@@ -670,6 +877,24 @@ export default function App(): ReactNode {
   const [analysisVersion, setAnalysisVersion] = useState(0)
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null)
   const [selectedTrackIds, setSelectedTrackIds] = useState<string[]>([])
+  const [playerTrackId, setPlayerTrackId] = useState<string | null>(null)
+  const [playerAutoplayNonce, setPlayerAutoplayNonce] = useState(0)
+  const [trackMenu, setTrackMenu] = useState<{ tracks: Track[]; x: number; y: number } | null>(null)
+  const [folderMenu, setFolderMenu] = useState<{ node: LibraryFolder; x: number; y: number } | null>(null)
+  const [playlistCtxMenu, setPlaylistCtxMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [playlistFolderCtxMenu, setPlaylistFolderCtxMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [playlistDownloads, setPlaylistDownloads] = useState<Set<string>>(new Set())
+  const [playlistDownloadDialog, setPlaylistDownloadDialog] = useState<{ id: string; name: string; next: boolean } | null>(null)
+  const [smartModal, setSmartModal] = useState<{ id?: string; name?: string; rules?: any } | null>(null)
+  const [trackDeleteTarget, setTrackDeleteTarget] = useState<Track[] | null>(null)
+  const [folderDeleteTarget, setFolderDeleteTarget] = useState<{
+    node: LibraryFolder
+    tracks: Track[]
+  } | null>(null)
+  const [playlistDeleteTarget, setPlaylistDeleteTarget] = useState<{
+    playlists: PlaylistSummary[]
+    folders: PlaylistFolderSummary[]
+  } | null>(null)
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([])
   const [collectionKind, setCollectionKind] = useState<CollectionKind>('all')
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null)
@@ -680,13 +905,57 @@ export default function App(): ReactNode {
   const [activeFolder, setActiveFolder] = useState<{ path: string; name: string } | null>(null)
 
   const [toast, setToast] = useState<ToastMessage | null>(null)
+  const [accessStatus, setAccessStatus] = useState<AccessStatus | null>(null)
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null)
   const [cloudSyncResult, setCloudSyncResult] = useState<CloudSyncResult | null>(null)
-  const [cloudProgress, setCloudProgress] = useState<CloudSyncProgress | null>(null)
-  const [cloudEmail, setCloudEmail] = useState('')
-  const [cloudPassword, setCloudPassword] = useState('')
-  const [cloudAuthBusy, setCloudAuthBusy] = useState(false)
 
+  useEffect(() => {
+    const apply = () => {
+      const s = loadSettings()
+      const root = document.documentElement
+      root.dataset.contrast =
+        s.contrast === 'High Contrast'
+          ? 'High Contrast'
+          : s.contrast === 'Light Mode'
+            ? 'Light Mode'
+            : 'Dark Mode'
+      root.dataset.fontSize = s.fontSize
+    }
+    apply()
+    window.addEventListener('storage', apply)
+    const t = window.setInterval(apply, 1500)
+    return () => { window.removeEventListener('storage', apply); window.clearInterval(t) }
+  }, [])
+
+  useEffect(() => {
+    const s = loadSettings()
+    void window.api.system
+      .setConfirmQuit(s.confirmBeforeQuit)
+      .catch(() => {
+        // The confirmation dialog is a convenience; ignore IPC failures.
+      })
+    void window.api.library.setEnableLogs(s.enableLogs).catch(() => {
+      // Logging is best-effort.
+    })
+  }, [])
+
+  useEffect(() => {
+    const tick = async () => {
+      const s = loadSettings()
+      if (!s.watchFolder || !s.watchFolderPath) return
+      try {
+        await window.api.library.importFolder(s.watchFolderPath, {
+          excludeTracksUnder10s: s.excludeTracksUnder10s,
+          importFoldersAsPlaylists: s.importFoldersAsPlaylists
+        })
+      } catch {
+        // ignore watch-folder errors
+      }
+    }
+    const t = window.setInterval(() => { void tick() }, 30000)
+    return () => window.clearInterval(t)
+  }, [])
+  const [cloudProgress, setCloudProgress] = useState<CloudSyncProgress | null>(null)
   const handleCreatePlaylist = async (rawName: string): Promise<boolean> => {
     const name = rawName.trim()
     if (!name) {
@@ -724,22 +993,9 @@ export default function App(): ReactNode {
     }
   }
 
-  const handleDeletePlaylist = async (id: string): Promise<void> => {
-    try {
-      setPlaylists(await window.api.playlists.remove(id))
-      setStats(await window.api.library.getStats())
-      if (activePlaylistId === id) {
-        setActivePlaylistId(null)
-        setPlaylistTracks([])
-        setCollectionKind('all')
-      }
-    } catch (error) {
-      setToast({
-        id: Date.now(),
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'No se pudo eliminar la playlist.'
-      })
-    }
+  const handleDeletePlaylist = (id: string): void => {
+    const pl = playlists.find((p) => p.id === id)
+    if (pl) setPlaylistDeleteTarget({ playlists: [pl], folders: [] })
   }
 
   const handleSelectPlaylist = async (id: string): Promise<void> => {
@@ -816,7 +1072,7 @@ export default function App(): ReactNode {
       await Promise.all(
         selectedTrackIds.map((trackId) => window.api.playlists.addTrack(playlistId, trackId))
       )
-      setPlaylists(await window.api.playlists.list())
+      setPlaylists(sortPlaylistsForUi(await window.api.playlists.list()))
       if (activePlaylistId === playlistId) {
         setPlaylistTracks(await window.api.playlists.getTracks(playlistId))
       }
@@ -825,6 +1081,14 @@ export default function App(): ReactNode {
         kind: 'success',
         message: `${selectedTrackIds.length} track(s) añadidos a la playlist.`
       })
+      if (playlistDownloads.has(playlistId)) {
+        void (async () => {
+          for (const trackId of selectedTrackIds) {
+            try { await window.api.library.downloadTrack(trackId) } catch { /* best-effort */ }
+          }
+          await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+        })()
+      }
     } catch (error) {
       setToast({
         id: Date.now(),
@@ -834,11 +1098,50 @@ export default function App(): ReactNode {
     }
   }
 
+  const handleAddTrackToPlaylist = async (trackId: string, playlistId: string): Promise<void> => {
+    try {
+      await window.api.playlists.addTrack(playlistId, trackId)
+      setPlaylists(sortPlaylistsForUi(await window.api.playlists.list()))
+      if (activePlaylistId === playlistId) {
+        setPlaylistTracks(await window.api.playlists.getTracks(playlistId))
+      }
+      setToast({ id: Date.now(), kind: 'success', message: 'Track añadido a la playlist.' })
+      if (playlistDownloads.has(playlistId)) {
+        void window.api.library.downloadTrack(trackId).then(() => {
+          void Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+        }).catch(() => {
+          // Best-effort: track may already be local or not cloud-backed.
+        })
+      }
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo añadir el track.'
+      })
+    }
+  }
+
   // Helper to determine page based on active tab
   const getRenderPage = () => {
     if (active === 'library') {
-      const recentTracks = [...tracks].sort((a, b) => b.addedAt.localeCompare(a.addedAt))
-      const visibleTracks =
+      const recentWindow = loadSettings().showRecentlyAdded
+      const recentCutoff = (() => {
+        const now = Date.now()
+        const day = 24 * 60 * 60 * 1000
+        if (recentWindow === '1 day') return now - day
+        if (recentWindow === '1 week') return now - 7 * day
+        if (recentWindow === '1 month') return now - 30 * day
+        return 0 // Never means don't limit? or hide; treat as all
+      })()
+      const recentTracks = [...tracks]
+        .filter((t) => recentWindow === 'Never' ? false : (!recentCutoff || (Date.parse(t.addedAt || '') || 0) >= recentCutoff))
+        .sort((a, b) => b.addedAt.localeCompare(a.addedAt))
+      const cloudConnected = Boolean(cloudStatus?.userId)
+      const hideCloudOnly = !cloudConnected
+      const filterCloudOnly = (list: Track[]): Track[] =>
+        hideCloudOnly ? list.filter((t) => !(t.driveFileId && !t.filePath)) : list
+      const visibleTracks = filterCloudOnly(
         collectionKind === 'recent'
           ? recentTracks
           : collectionKind === 'playlist'
@@ -846,12 +1149,13 @@ export default function App(): ReactNode {
             : collectionKind === 'folder'
               ? tracks
               : tracks
+      )
       const visibleTotal =
         collectionKind === 'playlist'
-          ? playlistTracks.length
+          ? visibleTracks.length
           : collectionKind === 'folder'
-            ? total
-            : total
+            ? (hideCloudOnly ? visibleTracks.length : total)
+            : (hideCloudOnly ? visibleTracks.length : total)
       const activePlaylist = playlists.find((playlist) => playlist.id === activePlaylistId)
       const title =
         collectionKind === 'playlist'
@@ -872,17 +1176,6 @@ export default function App(): ReactNode {
 
       return (
         <div className="library-main">
-          <label className="library-search">
-            <Icon name="search" size={15} />
-            <input
-              value={query}
-              onChange={(event) => handleQueryChange(event.target.value)}
-              placeholder="Buscar en todos los tracks"
-              aria-label="Buscar en todos los tracks"
-            />
-          </label>
-
-          <StatsGrid stats={stats} />
           {progress ? <ImportProgressCard progress={progress} /> : null}
           {analysisProgress ? (
             <AnalysisProgressCard progress={analysisProgress} />
@@ -906,9 +1199,19 @@ export default function App(): ReactNode {
               Cargando biblioteca…
             </section>
           ) : stats.tracks === 0 && tracks.length === 0 && !query ? (
-            <EmptyLibrary onImport={() => void handleImport()} importing={importing} />
+            <EmptyLibrary />
           ) : visibleTracks.length === 0 ? (
-            <NoResults query={query} />
+            hideCloudOnly && (collectionKind === 'playlist' ? playlistTracks : tracks).some((t) => t.driveFileId && !t.filePath) ? (
+              <div className="local-only-empty">
+                <div className="local-only-empty-icon">☁</div>
+                <div className="local-only-empty-copy">
+                  <h3>Solo archivos locales</h3>
+                  <p>Conecta la nube para ver y descargar los tracks que están guardados en tu cuenta.</p>
+                </div>
+              </div>
+            ) : (
+              <NoResults query={query} />
+            )
           ) : (
             <TrackTable
               tracks={visibleTracks}
@@ -918,11 +1221,30 @@ export default function App(): ReactNode {
               selectedIds={selectedTrackIds}
               title={title}
               description={description}
-              onSelect={setSelectedTrackId}
+              onSelect={(id) => {
+                setSelectedTrackId(id)
+                setSelectedTrackIds([id])
+              }}
+              onOpen={(id) => {
+                setSelectedTrackId(id)
+                setSelectedTrackIds([id])
+                setPlayerTrackId(id)
+                if (loadSettings().autoPlay) setPlayerAutoplayNonce((n) => n + 1)
+              }}
               onToggleSelect={handleToggleSelect}
               onToggleAll={handleToggleAll}
               onReveal={(id) => void handleReveal(id)}
               onLoadMore={handleLoadMore}
+              onTrackContextMenu={(track, x, y) => {
+                const inSelection = selectedTrackIds.includes(track.id) && selectedTrackIds.length > 1
+                const targets = inSelection
+                  ? visibleTracks.filter((t) => selectedTrackIds.includes(t.id))
+                  : [track]
+                setFolderMenu(null); setPlaylistCtxMenu(null); setPlaylistFolderCtxMenu(null)
+                setTrackMenu({ tracks: targets.length > 0 ? targets : [track], x, y })
+              }}
+              onToggleFavourite={(track) => void toggleFavourite(track)}
+              onDownloadTrack={(id) => void handleDownloadTrack(id)}
             />
           )}
         </div>
@@ -933,6 +1255,17 @@ export default function App(): ReactNode {
         <ImportPage
           onNotify={(kind, message) => setToast({ id: Date.now(), kind, message })}
           onImportTracks={handleImport}
+          onRefreshLibrary={async () => {
+            await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+            await refreshPlaylistsSilently()
+          }}
+          cloudConnected={Boolean(cloudStatus?.userId)}
+          cloudProgress={cloudProgress}
+          importProgress={progress}
+          onOpenCloudSettings={() => {
+            setSettingsSection('cloud')
+            setActive('settings')
+          }}
         />
       )
     }
@@ -943,147 +1276,86 @@ export default function App(): ReactNode {
         />
       )
     }
-    if (active === 'tracks') {
+    if (active === 'tools') {
       return (
-        <TrackTable
-          tracks={tracks}
-          total={total}
-          loading={loading}
-          selectedId={selectedTrackId}
-          selectedIds={selectedTrackIds}
-          onSelect={setSelectedTrackId}
-          onToggleSelect={handleToggleSelect}
-          onToggleAll={handleToggleAll}
-          onReveal={(id) => void handleReveal(id)}
-          onLoadMore={handleLoadMore}
+        <ToolsPage
+          stats={stats}
+          cloudConnected={Boolean(cloudStatus?.driveConnected || cloudStatus?.userId)}
+          onRecheckLibrary={() => { void Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()]) }}
+          onFlattenDownloadFolders={() => { void window.api.cloud.flattenDownloads().then(() => setToast({ id: Date.now(), kind: 'success', message: 'Carpetas de descarga aplanadas.' })).catch((e) => setToast({ id: Date.now(), kind: 'error', message: e instanceof Error ? e.message : 'No se pudo aplanar.' })) }}
+          onNotify={(kind, message) => setToast({ id: Date.now(), kind, message })}
         />
-      )
-    }
-    if (active === 'sync') {
-      const cloudBackend = cloudStatus?.backend ?? 'firebase'
-      const cloudState = cloudStatus?.status ?? 'local'
-      const cloudLastSync = cloudStatus?.lastSyncAt ?? null
-      const cloudUserId = cloudStatus?.userId ?? null
-      return (
-        <section className="card sync-page">
-          <header className="library-header">
-            <h3>Sync</h3>
-          </header>
-          <div className="settings-panel">
-            <h3>Conexión a la nube</h3>
-            <p className="settings-lead">
-              Sincronización en tiempo real entre equipos y móvil con Firebase.
-            </p>
-            <div className="settings-metrics">
-              <div>
-                <span>Backend</span>
-                <strong>{cloudBackend}</strong>
-              </div>
-              <div>
-                <span>Estado</span>
-                <strong>{cloudState}</strong>
-              </div>
-              <div>
-                <span>Usuario</span>
-                <strong>{cloudStatus?.displayName ?? cloudUserId ?? '—'}</strong>
-              </div>
-              <div>
-                <span>Última sincronización</span>
-                <strong>{cloudLastSync ?? '—'}</strong>
-              </div>
-            </div>
-            <div className="settings-actions">
-              <button
-                className="btn btn-primary"
-                type="button"
-                onClick={() => void handleCloudSyncNow()}
-                disabled={cloudProgress?.phase === 'pushing' || cloudProgress?.phase === 'pulling'}
-              >
-                {cloudProgress?.phase === 'pushing' || cloudProgress?.phase === 'pulling'
-                  ? 'Sincronizando…'
-                  : 'Sincronizar ahora'}
-              </button>
-              <button
-                className={`btn ${cloudStatus?.autoSync ? 'btn-primary' : 'btn-ghost'}`}
-                type="button"
-                onClick={() => void handleCloudAutoSync(!(cloudStatus?.autoSync ?? false))}
-              >
-                {cloudStatus?.autoSync ? 'Auto-sync activo (60 s)' : 'Activar auto-sync (60 s)'}
-              </button>
-            </div>
-            {cloudUserId ? (
-              <div className="settings-actions">
-                <button
-                  className="btn btn-ghost"
-                  type="button"
-                  onClick={() => void handleCloudSignOut()}
-                >
-                  Cerrar sesión
-                </button>
-              </div>
-            ) : (
-              <div className="settings-actions">
-                <input
-                  className="settings-input"
-                  type="email"
-                  placeholder="Correo electrónico"
-                  value={cloudEmail}
-                  onChange={(event) => setCloudEmail(event.target.value)}
-                />
-                <input
-                  className="settings-input"
-                  type="password"
-                  placeholder="Contraseña"
-                  value={cloudPassword}
-                  onChange={(event) => setCloudPassword(event.target.value)}
-                />
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  disabled={cloudAuthBusy || !cloudEmail.trim() || !cloudPassword}
-                  onClick={() => void handleCloudLogin()}
-                >
-                  {cloudAuthBusy ? 'Iniciando…' : 'Iniciar sesión'}
-                </button>
-                <button
-                  className="btn btn-ghost"
-                  type="button"
-                  disabled={cloudAuthBusy}
-                  onClick={() => void handleCloudGoogleLogin()}
-                >
-                  Continuar con Google
-                </button>
-              </div>
-            )}
-            {!cloudStatus?.config?.apiKey ? (
-              <p className="empty-hint">
-                Configura Firebase en <code>apps/desktop/.env</code> para activar la nube.
-              </p>
-            ) : null}
-            {cloudSyncResult ? (
-              <p className="empty-hint">
-                Sincronización completada: {cloudSyncResult.pulled} cambios leídos ·{' '}
-                {cloudSyncResult.pushed} enviados · {(cloudSyncResult.durationMs / 1000).toFixed(2)}s
-              </p>
-            ) : null}
-          </div>
-        </section>
       )
     }
     if (active === 'settings') {
       return (
         <SettingsPage
+          key={settingsSection}
+          initialSection={settingsSection}
           libraryStats={stats}
+          accessStatus={accessStatus}
+          cloudStatus={cloudStatus}
           onNotify={(kind, message) => setToast({ id: Date.now(), kind, message })}
+          onAccessSignOut={handleAccessSignOut}
+          onAccessDeleteAccount={handleAccessDeleteAccount}
           onCloudSyncNow={() => void handleCloudSyncNow()}
-          onCloudSignIn={(email, password) => void handleCloudSignIn(email, password)}
+          onCloudConnect={() => void handleCloudConnect()}
+          onCloudSignInWithGoogle={() => void handleCloudGoogleLogin()}
           onCloudSignOut={() => void handleCloudSignOut()}
+          onOpenDownloadFolder={() => void window.api.cloud.openDownloadFolder()}
+          onDownloadAllCloudTracks={() => {
+            void (async () => {
+              try {
+                cancelDownloadAllRef.current = false
+                let offset = 0
+                let downloaded = 0
+                for (;;) {
+                  if (cancelDownloadAllRef.current) break
+                  const page = await window.api.library.getTracks('', 500, offset)
+                  for (const t of page.tracks) {
+                    if (cancelDownloadAllRef.current) break
+                    const needsAudio = t.driveFileId && !t.filePath
+                    const needsArt = t.driveArtworkId && !t.artworkPath
+                    const needsWf = t.driveWaveformId && !t.waveform
+                    if (needsAudio || needsArt || needsWf) {
+                      try { await window.api.library.downloadTrack(t.id); if (needsAudio) downloaded += 1 } catch { /* continue */ }
+                    }
+                  }
+                  offset += page.tracks.length
+                  if (offset >= page.total || page.tracks.length === 0) break
+                }
+                await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+                await refreshPlaylistsSilently()
+                setToast({ id: Date.now(), kind: 'success', message: `Descargas completadas: ${downloaded} track(s).` })
+              } catch (error) {
+                showError(error instanceof Error ? error.message : 'No se pudieron descargar los tracks.')
+              }
+            })()
+          }}
+          onRemoveCloudDownloads={() => {
+            void (async () => {
+              try {
+                cancelDownloadAllRef.current = true
+                const result = await window.api.cloud.clearDownloads()
+                await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+                await refreshPlaylistsSilently()
+                setToast({
+                  id: Date.now(),
+                  kind: 'success',
+                  message: `Descargas eliminadas: ${result.removedAudio} audio(s), ${result.removedArtwork} artwork(s), ${result.removedWaveforms} waveform(s).`
+                })
+              } catch (error) {
+                showError(error instanceof Error ? error.message : 'No se pudieron eliminar las descargas.')
+              }
+            })()
+          }}
         />
       )
     }
     return <Placeholder item={current} />
   }
   const searchRef = useRef<HTMLInputElement>(null)
+  const cancelDownloadAllRef = useRef(false)
 
   const current = NAV_ITEMS.find((item) => item.id === active) ?? NAV_ITEMS[0]
   const versions = window.api?.versions
@@ -1093,6 +1365,50 @@ export default function App(): ReactNode {
       setStats(await window.api.library.getStats())
     } catch {
       // Keep the previous stats if the database is not ready yet.
+    }
+  }, [])
+
+  useEffect(() => {
+    let disposed = false
+    void window.api.access
+      .status()
+      .then((status) => {
+        if (!disposed) setAccessStatus(status)
+      })
+      .catch(() => {
+        if (!disposed) setAccessStatus(null)
+      })
+    return () => {
+      disposed = true
+    }
+  }, [])
+
+  const handleAccessSignOut = useCallback(async (): Promise<void> => {
+    // Disconnecting Drive is local; the access session lives in the main process.
+    await window.api.cloud.signOut().catch(() => undefined)
+    try {
+      // The main process closes this window and opens the login window.
+      await window.api.access.signOut()
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo cerrar la sesión.'
+      })
+    }
+  }, [])
+
+  const handleAccessDeleteAccount = useCallback(async (): Promise<void> => {
+    await window.api.cloud.signOut().catch(() => undefined)
+    try {
+      // The main process closes this window and opens the login window.
+      await window.api.access.deleteAccount()
+    } catch (error) {
+      setToast({
+        id: Date.now(),
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'No se pudo eliminar la cuenta.'
+      })
     }
   }, [])
 
@@ -1106,79 +1422,93 @@ export default function App(): ReactNode {
     } catch {
       // Keep the previous status if the cloud bridge is unavailable.
     }
-  }, [])
-
-  const handleCloudSignIn = useCallback(async (email: string, password: string): Promise<void> => {
     try {
-      const result = await window.api.cloud.signIn(email, password)
-      const status = await window.api.cloud.status()
-      setCloudStatus(status)
-      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${status.displayName ?? result.userId}).` })
-    } catch (error) {
-      setToast({
-        id: Date.now(),
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'No se pudo iniciar sesión en la nube.'
-      })
+      setPlaylists(sortPlaylistsForUi(await window.api.playlists.list()))
+    } catch {
+      // Keep the previous playlists if refresh fails.
     }
   }, [])
 
-  const handleCloudLogin = useCallback(async (): Promise<void> => {
-    setCloudAuthBusy(true)
+  const handleCloudConnect = useCallback(async (): Promise<void> => {
     try {
-      const result = await window.api.cloud.signIn(cloudEmail.trim(), cloudPassword)
-      const status = await window.api.cloud.status()
+      const status = await window.api.cloud.connect()
       setCloudStatus(status)
-      setCloudPassword('')
-      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${status.displayName ?? result.userId}).` })
-      // Push any local changes that were queued before signing in.
+      setToast({ id: Date.now(), kind: 'success', message: 'Nube conectada. Sincronizando…' })
       await handleCloudSyncNow()
     } catch (error) {
       setToast({
         id: Date.now(),
         kind: 'error',
-        message: error instanceof Error ? error.message : 'No se pudo iniciar sesión en la nube.'
+        message: error instanceof Error ? error.message : 'No se pudo conectar la nube.'
       })
-    } finally {
-      setCloudAuthBusy(false)
     }
-  }, [cloudEmail, cloudPassword, handleCloudSyncNow])
+  }, [handleCloudSyncNow])
 
   const handleCloudGoogleLogin = useCallback(async (): Promise<void> => {
-    setCloudAuthBusy(true)
     try {
+      const hasOAuth = await window.api.cloud.hasGoogleOAuth().catch(() => false)
+      if (hasOAuth) {
+        const result = await window.api.cloud.connectDriveOAuth()
+        const status = await window.api.cloud.status()
+        setCloudStatus(status)
+        setToast({
+          id: Date.now(),
+          kind: 'success',
+          message: `Google Drive conectado (${status.cloudEmail ?? result.email ?? 'cuenta de Google'}).`
+        })
+        await handleCloudSyncNow()
+        return
+      }
+
       const config = await window.api.cloud.config()
       if (!config?.apiKey) {
         throw new Error('Configura Firebase en apps/desktop/.env antes de usar Google.')
       }
-      const idToken = await requestGoogleIdToken(config)
-      const result = await window.api.cloud.signInWithGoogle(idToken)
+      const { idToken, driveAccessToken } = await requestGoogleIdToken(
+        config,
+        null
+      )
+      await window.api.cloud.signInWithGoogle(idToken, driveAccessToken ?? undefined)
       const status = await window.api.cloud.status()
       setCloudStatus(status)
-      setToast({ id: Date.now(), kind: 'success', message: `Sesión iniciada (${status.displayName ?? result.userId}).` })
-      // Push any local changes that were queued before signing in.
+      setToast({
+        id: Date.now(),
+        kind: 'success',
+        message: `Google Drive conectado (${status.cloudEmail ?? 'cuenta de Google'}).`
+      })
+      // Upload anything that was waiting for a Drive token.
       await handleCloudSyncNow()
     } catch (error) {
       const code = (error as { code?: string } | null)?.code
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      const message = error instanceof Error ? error.message : String(error)
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        message.includes('cancelada') ||
+        message.includes('cerró la ventana')
+      ) {
         // The user closed the Google window; not an error worth surfacing.
+        try { setCloudStatus(await window.api.cloud.status()) } catch {}
         return
       }
       console.error('Google sign-in failed:', error)
       setToast({
         id: Date.now(),
         kind: 'error',
-        message: error instanceof Error ? error.message : 'No se pudo iniciar sesión con Google.'
+        message: error instanceof Error ? error.message : 'No se pudo conectar Google Drive.'
       })
-    } finally {
-      setCloudAuthBusy(false)
     }
-  }, [handleCloudSyncNow])
+  }, [handleCloudSyncNow, accessStatus?.email])
 
   const handleCloudSignOut = useCallback(async (): Promise<void> => {
     await window.api.cloud.signOut()
     const status = await window.api.cloud.status()
     setCloudStatus(status)
+    try {
+      setPlaylists(sortPlaylistsForUi(await window.api.playlists.list()))
+    } catch {
+      // Keep the previous playlists if refresh fails.
+    }
     setToast({ id: Date.now(), kind: 'success', message: 'Sesión cerrada en la nube.' })
   }, [])
 
@@ -1198,15 +1528,44 @@ export default function App(): ReactNode {
 
   useEffect(() => {
     let disposed = false
-    void window.api.cloud.status().then((status) => {
-      if (!disposed) setCloudStatus(status)
-    }).catch(() => {
-      // Cloud status is optional; keep the local-first view when it is unavailable.
+    void window.api.cloud
+      .status()
+      .then(async (status) => {
+        if (disposed) return
+        setCloudStatus(status)
+        if (status.userId) {
+          try {
+            const nextPlaylists = await window.api.playlists.list()
+            if (!disposed) setPlaylists(nextPlaylists)
+          } catch {
+            // Keep previous playlists if refresh fails.
+          }
+        }
+      })
+      .catch(() => {
+        // Cloud status is optional; keep the local-first view when it is unavailable.
+      })
+    const unsubscribe = window.api.cloud.onSyncProgress((progress) => {
+      setCloudProgress(progress)
+      if (progress.phase === 'done') {
+        void window.api.playlists.list().then(setPlaylists).catch(() => {})
+        void window.api.playlists.listFolders().then(setPlaylistFolders).catch(() => {})
+        void window.api.library.getFolders().then(setFolders).catch(() => {})
+      }
     })
-    const unsubscribe = window.api.cloud.onSyncProgress((progress) => setCloudProgress(progress))
+    const unsubscribeStatus = window.api.cloud.onStatus((status) => {
+      if (disposed) return
+      setCloudStatus(status)
+      if (status.status === 'synced') {
+        void window.api.playlists.list().then(setPlaylists).catch(() => {})
+        void window.api.playlists.listFolders().then(setPlaylistFolders).catch(() => {})
+        void window.api.library.getFolders().then(setFolders).catch(() => {})
+      }
+    })
     return () => {
       disposed = true
       unsubscribe()
+      unsubscribeStatus()
     }
   }, [])
 
@@ -1241,9 +1600,75 @@ export default function App(): ReactNode {
     setToast({ id: Date.now(), kind: 'error', message })
   }, [])
 
+  const updateSelectedTracks = useCallback(
+    async (
+      patch: { isFavourite?: boolean; trackColor?: string | null },
+      message: string
+    ): Promise<void> => {
+      const targets = trackMenu?.tracks ?? []
+      if (targets.length === 0) return
+      setTrackMenu(null)
+      try {
+        await Promise.all(
+          targets.map((track) => window.api.library.updateTrackMeta(track.id, patch))
+        )
+        if (activePlaylistId) {
+          setPlaylistTracks(await window.api.playlists.getTracks(activePlaylistId))
+        } else {
+          await loadTracks(query, 0, false)
+        }
+        setPlaylists(sortPlaylistsForUi(await window.api.playlists.list()))
+        setToast({ id: Date.now(), kind: 'success', message })
+      } catch (error) {
+        showError(
+          error instanceof Error ? error.message : 'No se pudieron actualizar los tracks.'
+        )
+      }
+    },
+    [trackMenu, loadTracks, query, showError, activePlaylistId]
+  )
+
+  const toggleFavourite = useCallback(
+    async (track: Track): Promise<void> => {
+      const next = !Boolean(track.isFavourite)
+      try {
+        await window.api.library.updateTrackMeta(track.id, { isFavourite: next })
+        const apply = (list: Track[]): Track[] =>
+          list.map((item) => (item.id === track.id ? { ...item, isFavourite: next } : item))
+        setTracks(apply)
+        setPlaylistTracks(apply)
+        setPlaylists(sortPlaylistsForUi(await window.api.playlists.list()))
+      } catch (error) {
+        showError(
+          error instanceof Error ? error.message : 'No se pudo actualizar el favorito.'
+        )
+      }
+    },
+    [showError]
+  )
+
   useEffect(() => {
     void loadStats()
   }, [loadStats])
+
+  useEffect(() => {
+    if (!trackMenu && !folderMenu && !playlistCtxMenu && !playlistFolderCtxMenu) return
+    const close = (): void => {
+      setTrackMenu(null)
+      setFolderMenu(null)
+      setPlaylistCtxMenu(null)
+      setPlaylistFolderCtxMenu(null)
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') close()
+    }
+    window.addEventListener('click', close)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('click', close)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [trackMenu, folderMenu, playlistCtxMenu, playlistFolderCtxMenu])
 
   useEffect(() => {
     void window.api.playlists
@@ -1300,6 +1725,116 @@ export default function App(): ReactNode {
     setSelectedTrackIds(source.map((track) => track.id))
   }, [collectionKind, playlistTracks, tracks])
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName?.toLowerCase()
+      const inField = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable
+      if (active !== 'library') return
+
+      const mod = event.ctrlKey || event.metaKey
+      const key = event.key.toLowerCase()
+
+      if (key === 'escape') {
+        setSelectedTrackIds([])
+        setSelectedTrackId(null)
+        setTrackMenu(null)
+        if (inField) (target as HTMLElement | null)?.blur()
+        return
+      }
+
+      if (inField) return
+
+      if (mod && key === 'f') {
+        event.preventDefault()
+        searchRef.current?.focus()
+        searchRef.current?.select()
+        return
+      }
+
+      if (mod && key === 'a') {
+        event.preventDefault()
+        handleSelectAllVisible()
+        return
+      }
+
+      if (mod && key === 'n') {
+        event.preventDefault()
+        void handleCreatePlaylist('Nueva playlist')
+        return
+      }
+
+      if (mod && key === 'p') {
+        event.preventDefault()
+        const ids = selectedTrackIds.length > 0 ? selectedTrackIds : selectedTrackId ? [selectedTrackId] : []
+        const source = collectionKind === 'playlist' ? playlistTracks : tracks
+        const selected = source.filter((t) => ids.includes(t.id))
+        if (selected.length > 0) {
+          setTrackMenu({
+            tracks: selected,
+            x: Math.max(24, window.innerWidth / 2 - 140),
+            y: Math.max(80, window.innerHeight / 2 - 120)
+          })
+        }
+        return
+      }
+
+      if (mod && key === 'i') {
+        event.preventDefault()
+        if (!selectedTrackId && selectedTrackIds.length === 1) {
+          setSelectedTrackId(selectedTrackIds[0])
+        }
+        return
+      }
+
+      if (key === 'delete' || key === 'backspace') {
+        const ids = selectedTrackIds.length > 0 ? selectedTrackIds : selectedTrackId ? [selectedTrackId] : []
+        const source = collectionKind === 'playlist' ? playlistTracks : tracks
+        const selected = source.filter((t) => ids.includes(t.id))
+        if (selected.length > 0) {
+          event.preventDefault()
+          setTrackDeleteTarget(selected)
+        }
+        return
+      }
+
+      // When the player is open, let the player handle transport/navigation keys.
+      if (playerTrackId) return
+
+      if (key === 'arrowdown' || key === 'arrowup') {
+        event.preventDefault()
+        const source = collectionKind === 'playlist' ? playlistTracks : tracks
+        if (source.length === 0) return
+        const currentId = selectedTrackId ?? selectedTrackIds[0] ?? null
+        const currentIndex = currentId ? source.findIndex((t) => t.id === currentId) : -1
+        const nextIndex =
+          key === 'arrowdown'
+            ? Math.min(source.length - 1, currentIndex < 0 ? 0 : currentIndex + 1)
+            : Math.max(0, currentIndex < 0 ? 0 : currentIndex - 1)
+        const next = source[nextIndex]
+        if (next) {
+          setSelectedTrackId(next.id)
+          setSelectedTrackIds([next.id])
+        }
+        return
+      }
+
+      if (key === 'enter') {
+        const id = selectedTrackId ?? (selectedTrackIds.length === 1 ? selectedTrackIds[0] : null)
+        if (id) {
+          event.preventDefault()
+          setSelectedTrackId(id)
+          setSelectedTrackIds([id])
+          setPlayerTrackId(id)
+          if (loadSettings().autoPlay) setPlayerAutoplayNonce((n) => n + 1)
+        }
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [active, collectionKind, handleCreatePlaylist, handleSelectAllVisible, playerTrackId, playlistTracks, selectedTrackId, selectedTrackIds, tracks])
+
   const handleCreatePlaylistFolder = async (rawName: string): Promise<boolean> => {
     const name = rawName.trim()
     if (!name) {
@@ -1354,6 +1889,43 @@ export default function App(): ReactNode {
     }
   }
 
+  const maybeAutoExport = useCallback(async (): Promise<void> => {
+    const s = loadSettings()
+    if (!s.autoExport || !s.autoExportFolder) return
+    try {
+      await window.api.library.autoExport({ folderPath: s.autoExportFolder, format: s.autoExportFormat })
+    } catch {
+      // best-effort auto export
+    }
+  }, [])
+
+  const refreshPlaylistsSilently = useCallback(async (): Promise<void> => {
+    try {
+      const next = sortPlaylistsForUi(await window.api.playlists.list())
+      setPlaylists(next)
+      if (activePlaylistId) {
+        setPlaylistTracks(await window.api.playlists.getTracks(activePlaylistId))
+      }
+
+      // Auto-download for download-enabled smart playlists when their content changes.
+      const enabledSmart = next.filter((p) => p.isSmart && playlistDownloads.has(p.id))
+      for (const pl of enabledSmart) {
+        try {
+          const smartTracks = await window.api.playlists.getTracks(pl.id)
+          for (const t of smartTracks) {
+            if (t.driveFileId && !t.filePath) {
+              try { await window.api.library.downloadTrack(t.id) } catch { /* best-effort */ }
+            }
+          }
+        } catch {
+          /* best-effort */
+        }
+      }
+    } catch {
+      // Ignore background refresh errors; the next manual refresh will retry.
+    }
+  }, [activePlaylistId, playlistDownloads])
+
   const handleRefreshFolders = async (): Promise<void> => {
     try {
       await Promise.all([loadFolders(), loadStats(), loadTracks(query, 0, false)])
@@ -1367,51 +1939,19 @@ export default function App(): ReactNode {
     }
   }
 
-  const handleDeletePlaylistFolder = async (id: string): Promise<void> => {
-    try {
-      setPlaylistFolders(await window.api.playlists.removeFolder(id))
-      setPlaylists(await window.api.playlists.list())
-      setToast({ id: Date.now(), kind: 'success', message: 'Carpeta eliminada.' })
-    } catch (error) {
-      setToast({
-        id: Date.now(),
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'No se pudo eliminar la carpeta.'
-      })
-    }
+  const handleDeletePlaylistFolder = (id: string): void => {
+    const folder = playlistFolders.find((f) => f.id === id)
+    if (folder) setPlaylistDeleteTarget({ playlists: [], folders: [folder] })
   }
 
-  const handleBulkDeleteSidebar = async (selection: {
+  const handleBulkDeleteSidebar = (selection: {
     playlists: string[]
     folders: string[]
-  }): Promise<void> => {
-    try {
-      await Promise.all([
-        ...selection.playlists.map((id) => window.api.playlists.remove(id)),
-        ...selection.folders.map((id) => window.api.playlists.removeFolder(id))
-      ])
-      const [nextPlaylists, nextFolders] = await Promise.all([
-        window.api.playlists.list(),
-        window.api.playlists.listFolders()
-      ])
-      setPlaylists(nextPlaylists)
-      setPlaylistFolders(nextFolders)
-      if (activePlaylistId && selection.playlists.includes(activePlaylistId)) {
-        setActivePlaylistId(null)
-        setPlaylistTracks([])
-        setCollectionKind('all')
-      }
-      setToast({
-        id: Date.now(),
-        kind: 'success',
-        message: `${selection.playlists.length + selection.folders.length} elemento(s) eliminados.`
-      })
-    } catch (error) {
-      setToast({
-        id: Date.now(),
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'No se pudieron eliminar los elementos.'
-      })
+  }): void => {
+    const pls = playlists.filter((p) => selection.playlists.includes(p.id))
+    const flds = playlistFolders.filter((f) => selection.folders.includes(f.id))
+    if (pls.length > 0 || flds.length > 0) {
+      setPlaylistDeleteTarget({ playlists: pls, folders: flds })
     }
   }
 
@@ -1429,7 +1969,7 @@ export default function App(): ReactNode {
     }
   }
 
-  const handleImport = useCallback(async (): Promise<boolean> => {
+  const handleImport = useCallback(async (options?: { importFoldersAsPlaylists?: boolean }): Promise<boolean> => {
     if (importing) return false
 
     const folder = await window.api.library.pickFolder()
@@ -1439,7 +1979,11 @@ export default function App(): ReactNode {
     setProgress({ phase: 'scanning', processed: 0, total: 0 })
 
     try {
-      const summary = await window.api.library.importFolder(folder)
+      const s = loadSettings()
+      const summary = await window.api.library.importFolder(folder, {
+        excludeTracksUnder10s: s.excludeTracksUnder10s,
+        importFoldersAsPlaylists: options?.importFoldersAsPlaylists ?? s.importFoldersAsPlaylists
+      })
       const parts = [
         `${summary.imported.toLocaleString('es-MX')} nuevos`,
         `${summary.updated.toLocaleString('es-MX')} actualizados`
@@ -1453,6 +1997,9 @@ export default function App(): ReactNode {
       })
 
       await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+      await refreshPlaylistsSilently()
+      void maybeAutoExport()
+      if (cloudStatus?.userId) void window.api.cloud.syncNow()
       return true
     } catch (error) {
       setToast({
@@ -1465,7 +2012,7 @@ export default function App(): ReactNode {
       setImporting(false)
       setProgress(null)
     }
-  }, [importing, loadStats, loadTracks, query])
+  }, [importing, loadStats, loadTracks, query, refreshPlaylistsSilently, cloudStatus?.userId])
 
   const handleLoadMore = useCallback((): void => {
     void loadTracks(query, tracks.length, true)
@@ -1499,15 +2046,31 @@ export default function App(): ReactNode {
     setAnalysisProgress({ phase: 'starting', index: 0, total: 0 })
 
     try {
-      const summary = await window.api.library.analyzeTracks(null, false)
+      const s = loadSettings()
+      const summary = await window.api.library.analyzeTracks(null, false, {
+        simultaneousAnalysis: s.simultaneousAnalysis,
+        bpmDetectionRange: s.bpmDetectionRange,
+        keyAnalysis: s.keyAnalysis,
+        autoAddCueOnFirstBeat: s.autoAddCueOnFirstBeat,
+        fetchOnlineMetadata: s.fetchOnlineMetadata
+      })
 
-      if (summary.total === 0) {
+      if (summary.total === 0 && summary.metadata === 0) {
         setToast({ id: Date.now(), kind: 'success', message: 'Todo está analizado.' })
       } else {
-        const parts = [`${summary.analyzed.toLocaleString('es-MX')} analizados`]
+        const parts: string[] = []
+        if (summary.total > 0) {
+          parts.push(`${summary.analyzed.toLocaleString('es-MX')} analizados`)
+        }
+        if (summary.metadata > 0) {
+          parts.push(
+            `${summary.metadata.toLocaleString('es-MX')} con metadatos completados`
+          )
+        }
         if (summary.failed > 0) {
           parts.push(`${summary.failed.toLocaleString('es-MX')} con error`)
         }
+        if (parts.length === 0) parts.push('Sin cambios')
         setToast({
           id: Date.now(),
           kind: summary.failed > 0 ? 'error' : 'success',
@@ -1515,6 +2078,8 @@ export default function App(): ReactNode {
         })
         setAnalysisVersion((version) => version + 1)
         await Promise.all([loadStats(), loadTracks(query, 0, false)])
+        await refreshPlaylistsSilently()
+        void maybeAutoExport()
       }
     } catch (error) {
       showError(error instanceof Error ? error.message : 'No se pudo analizar la biblioteca.')
@@ -1522,15 +2087,26 @@ export default function App(): ReactNode {
       setAnalyzing(false)
       setAnalysisProgress(null)
     }
-  }, [analyzing, loadStats, loadTracks, query, showError])
+  }, [analyzing, loadStats, loadTracks, query, showError, refreshPlaylistsSilently])
+
+  const handleDownloadTrack = useCallback(async (trackId: string): Promise<void> => {
+    try {
+      await window.api.library.downloadTrack(trackId)
+      await loadTracks(query, 0, false)
+      setToast({ id: Date.now(), kind: 'success', message: 'Track descargado desde la nube.' })
+    } catch (error) {
+      showError(error instanceof Error ? error.message : 'No se pudo descargar el track.')
+    }
+  }, [loadTracks, query, showError])
 
   const handleTrackChanged = useCallback((): void => {
     void loadStats()
     void loadTracks(query, 0, false)
-  }, [loadStats, loadTracks, query])
+    void refreshPlaylistsSilently()
+  }, [loadStats, loadTracks, query, refreshPlaylistsSilently])
 
   return (
-    <div className={selectedTrackId ? 'app detail-open' : 'app'}>
+    <div className={playerTrackId ? 'app detail-open' : 'app'}>
       <aside className="sidebar">
         <div className="brand">
           <BrandMark />
@@ -1547,7 +2123,10 @@ export default function App(): ReactNode {
               type="button"
               className={item.id === active ? 'active' : undefined}
               aria-current={item.id === active ? 'page' : undefined}
-              onClick={() => setActive(item.id)}
+              onClick={() => {
+                if (item.id === 'settings') setSettingsSection('account')
+                setActive(item.id)
+              }}
             >
               <Icon name={item.icon} />
               <span>{item.label}</span>
@@ -1566,6 +2145,7 @@ export default function App(): ReactNode {
           onSelectFolder={handleSelectFolder}
           onCreateFolder={(parentPath, name) => handleCreateLibraryFolder(parentPath, name)}
           onRefreshFolders={() => handleRefreshFolders()}
+          onFolderContextMenu={(node, x, y) => { setTrackMenu(null); setPlaylistCtxMenu(null); setPlaylistFolderCtxMenu(null); setFolderMenu({ node, x, y }) }}
         />
 
         <PlaylistPanel
@@ -1578,6 +2158,8 @@ export default function App(): ReactNode {
           onStartCreate={() => setCreatingPlaylist(true)}
           onCancelCreate={() => setCreatingPlaylist(false)}
           onCreate={handleCreatePlaylist}
+          onCreateFolder={handleCreatePlaylistFolder}
+          onCreateSmartPlaylist={() => setSmartModal({})}
           onSelect={(id) => {
             setActive('library')
             void handleSelectPlaylist(id)
@@ -1590,13 +2172,28 @@ export default function App(): ReactNode {
           onBulkDelete={(selection) => void handleBulkDeleteSidebar(selection)}
           onSelectAll={handleSelectAllVisible}
           onRefreshPlaylists={() => void handleRefreshPlaylists()}
+          onPlaylistContextMenu={(id, x, y) => { setTrackMenu(null); setFolderMenu(null); setPlaylistFolderCtxMenu(null); setPlaylistCtxMenu({ id, x, y }) }}
+          onFolderContextMenu={(id, x, y) => { setTrackMenu(null); setFolderMenu(null); setPlaylistCtxMenu(null); setPlaylistFolderCtxMenu({ id, x, y }) }}
+          onNotify={(kind, message) => setToast({ id: Date.now(), kind, message })}
         />
 
         <div className="sidebar-card">
-          <span className="status-dot" />
+          <span className={`status-dot ${cloudStatus?.driveConnected ? 'online' : ''}`} />
           <div>
-            <strong>Modo local</strong>
-            <p>SQLite en tu equipo. La nube llega en la Fase 5.</p>
+            <strong>
+              {cloudStatus?.driveConnected
+                ? 'Nube conectada'
+                : cloudStatus?.userId
+                  ? 'Nube conectada (sin Drive)'
+                  : 'Modo local'}
+            </strong>
+            <p>
+              {cloudStatus?.driveConnected
+                ? 'Tu biblioteca se sincroniza con Google Drive.'
+                : cloudStatus?.userId
+                  ? 'Metadatos sincronizados. Conecta Google Drive para subir audio.'
+                  : 'Sesión iniciada. Conecta la nube en Ajustes cuando quieras sincronizar.'}
+            </p>
           </div>
         </div>
       </aside>
@@ -1613,24 +2210,23 @@ export default function App(): ReactNode {
               <input
                 ref={searchRef}
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => handleQueryChange(event.target.value)}
                 placeholder="Buscar título, artista, álbum…"
                 aria-label="Buscar"
               />
               <kbd>Ctrl K</kbd>
             </label>
-            <span className="chip">
-              <span className="status-dot" />
-              Local
+            <span className={`chip sync-status-chip ${cloudStatus?.userId ? 'online' : 'offline'}`}>
+              {cloudStatus?.userId ? (
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M20 16.2A4.5 4.5 0 0 0 17.5 8h-1.26A6 6 0 1 0 6 16.2" />
+                  <path d="m9 16 2 2 4-4" />
+                </svg>
+              ) : (
+                <span className="status-dot" />
+              )}
+              {cloudStatus?.userId ? 'Sync Online' : 'Sync Offline'}
             </span>
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => void handleImport()}
-              disabled={importing}
-            >
-              {importing ? 'Importando…' : 'Importar carpeta'}
-            </button>
             <button
               className="btn btn-ghost"
               type="button"
@@ -1653,6 +2249,28 @@ export default function App(): ReactNode {
           </div>
         </header>
 
+        {playerTrackId ? (
+          <div className={`player-host${active === 'library' ? '' : ' is-hidden'}`}>
+            <TrackDetail
+              trackId={playerTrackId}
+              refreshKey={analysisVersion}
+              autoPlayNonce={playerAutoplayNonce}
+              onClose={() => setPlayerTrackId(null)}
+              onChanged={handleTrackChanged}
+              onError={showError}
+              queue={(collectionKind === 'playlist' ? playlistTracks : tracks)
+                .filter((t) => (cloudStatus?.userId ? true : !(t.driveFileId && !t.filePath)))
+                .map((t) => t.id)}
+              onSelectTrack={(id) => {
+                setSelectedTrackId(id)
+                setSelectedTrackIds([id])
+                setPlayerTrackId(id)
+                if (loadSettings().autoPlay) setPlayerAutoplayNonce((n) => n + 1)
+              }}
+            />
+          </div>
+        ) : null}
+
         <main className="main">
           {getRenderPage()}
         </main>
@@ -1666,13 +2284,562 @@ export default function App(): ReactNode {
         </footer>
       </div>
 
-      {selectedTrackId ? (
-        <TrackDetail
-          trackId={selectedTrackId}
-          refreshKey={analysisVersion}
-          onClose={() => setSelectedTrackId(null)}
-          onChanged={handleTrackChanged}
-          onError={showError}
+      {trackMenu ? (
+        <div
+          className="track-context-menu"
+          style={{ top: trackMenu.y, left: trackMenu.x }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="track-context-title">
+            {trackMenu.tracks.length === 1
+              ? trackMenu.tracks[0].title
+              : `${trackMenu.tracks.length} tracks seleccionados`}
+          </div>
+          <div className="track-context-section">
+            <div className="track-context-label">Agregar a playlist</div>
+            <div className="track-context-playlists">
+              {playlists.length === 0 ? (
+                <div className="track-context-empty">No hay playlists</div>
+              ) : (
+                playlists.filter((p) => !p.isSmart).map((pl) => (
+                  <button
+                    key={pl.id}
+                    type="button"
+                    className="track-context-item"
+                    onClick={() => {
+                      const targets = trackMenu.tracks
+                      setTrackMenu(null)
+                      void Promise.all(
+                        targets.map((t) => window.api.playlists.addTrack(pl.id, t.id))
+                      )
+                        .then(async () => {
+                          setPlaylists(sortPlaylistsForUi(await window.api.playlists.list()))
+                          if (activePlaylistId === pl.id) {
+                            setPlaylistTracks(await window.api.playlists.getTracks(pl.id))
+                          }
+                          setToast({
+                            id: Date.now(),
+                            kind: 'success',
+                            message: `${targets.length} track(s) añadidos a la playlist.`
+                          })
+                          if (playlistDownloads.has(pl.id)) {
+                            for (const t of targets) {
+                              try { await window.api.library.downloadTrack(t.id) } catch { /* best-effort */ }
+                            }
+                            await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+                          }
+                        })
+                        .catch((error) => {
+                          showError(error instanceof Error ? error.message : 'No se pudieron añadir los tracks.')
+                        })
+                    }}
+                  >
+                    {pl.name}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+          {trackMenu.tracks.some((t) => t.driveFileId && !t.filePath) ? (
+            <button
+              type="button"
+              className="track-context-item"
+              onClick={() => {
+                const targets = trackMenu.tracks.filter((t) => t.driveFileId && !t.filePath)
+                setTrackMenu(null)
+                void (async () => {
+                  for (const t of targets) {
+                    try {
+                      await window.api.library.downloadTrack(t.id)
+                    } catch {
+                      /* continue */
+                    }
+                  }
+                  await loadTracks(query, 0, false)
+                  setToast({ id: Date.now(), kind: 'success', message: `${targets.length} track(s) descargados.` })
+                })()
+              }}
+            >
+              Descargar local{trackMenu.tracks.length > 1 ? ` (${trackMenu.tracks.filter((t) => t.driveFileId && !t.filePath).length})` : ''}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="track-context-item"
+            onClick={() => {
+              const allFavourite = trackMenu.tracks.every((t) => Boolean(t.isFavourite))
+              void updateSelectedTracks(
+                { isFavourite: !allFavourite },
+                allFavourite
+                  ? `${trackMenu.tracks.length} track(s) quitados de favoritos.`
+                  : `${trackMenu.tracks.length} track(s) marcados como favoritos.`
+              )
+            }}
+          >
+            {trackMenu.tracks.every((t) => Boolean(t.isFavourite))
+              ? 'Quitar de favoritos'
+              : 'Marcar como favorito'}
+          </button>
+          <div className="track-context-section">
+            <div className="track-context-label">Color</div>
+            <div className="track-color-picker">
+              {TRACK_COLORS.map((color) => (
+                <button
+                  key={color}
+                  type="button"
+                  className="track-color-dot"
+                  style={{ background: color }}
+                  title={color}
+                  onClick={() => void updateSelectedTracks({ trackColor: color }, 'Color actualizado.')}
+                />
+              ))}
+              <button
+                type="button"
+                className="track-color-dot track-color-none"
+                title="Sin color"
+                onClick={() => void updateSelectedTracks({ trackColor: null }, 'Color eliminado.')}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="track-context-item danger"
+            onClick={() => {
+              setTrackDeleteTarget(trackMenu.tracks)
+              setTrackMenu(null)
+            }}
+          >
+            Eliminar...
+          </button>
+        </div>
+      ) : null}
+
+      {folderMenu ? (
+        <div
+          className="track-context-menu"
+          style={{ top: folderMenu.y, left: folderMenu.x }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="track-context-title">{folderMenu.node.name}</div>
+          <div className="track-context-section">
+            <div className="track-context-label">Agregar a playlist</div>
+            <div className="track-context-playlists">
+              {playlists.length === 0 ? (
+                <div className="track-context-empty">No hay playlists</div>
+              ) : (
+                playlists.filter((p) => !p.isSmart).map((pl) => (
+                  <button
+                    key={pl.id}
+                    type="button"
+                    className="track-context-item"
+                    onClick={() => {
+                      const folderPath = folderMenu.node.path
+                      setFolderMenu(null)
+                      void (async () => {
+                        try {
+                          const all: Track[] = []
+                          let offset = 0
+                          for (;;) {
+                            const page = await window.api.library.getTracks('', 1000, offset, folderPath)
+                            all.push(...page.tracks)
+                            offset += page.tracks.length
+                            if (all.length >= page.total || page.tracks.length === 0) break
+                          }
+                          await Promise.all(all.map((t) => window.api.playlists.addTrack(pl.id, t.id)))
+                          setPlaylists(sortPlaylistsForUi(await window.api.playlists.list()))
+                          if (activePlaylistId === pl.id) setPlaylistTracks(await window.api.playlists.getTracks(pl.id))
+                          setToast({ id: Date.now(), kind: 'success', message: `${all.length} track(s) añadidos a la playlist.` })
+                          if (playlistDownloads.has(pl.id)) {
+                            for (const t of all) {
+                              try { await window.api.library.downloadTrack(t.id) } catch { /* best-effort */ }
+                            }
+                            await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+                          }
+                        } catch (error) {
+                          showError(error instanceof Error ? error.message : 'No se pudieron añadir los tracks.')
+                        }
+                      })()
+                    }}
+                  >
+                    {pl.name}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="track-context-item"
+            onClick={() => {
+              const folderPath = folderMenu.node.path
+              setFolderMenu(null)
+              void (async () => {
+                try {
+                  const all: Track[] = []
+                  let offset = 0
+                  for (;;) {
+                    const page = await window.api.library.getTracks('', 1000, offset, folderPath)
+                    all.push(...page.tracks)
+                    offset += page.tracks.length
+                    if (all.length >= page.total || page.tracks.length === 0) break
+                  }
+                  const targets = all.filter((t) => t.driveFileId && !t.filePath)
+                  for (const t of targets) {
+                    try { await window.api.library.downloadTrack(t.id) } catch { /* continue */ }
+                  }
+                  await loadTracks(query, 0, false)
+                  setToast({ id: Date.now(), kind: 'success', message: `${targets.length} track(s) descargados.` })
+                } catch (error) {
+                  showError(error instanceof Error ? error.message : 'No se pudieron descargar los tracks.')
+                }
+              })()
+            }}
+          >
+            Descargar local
+          </button>
+          <button
+            type="button"
+            className="track-context-item danger"
+            onClick={() => {
+              const folderPath = folderMenu.node.path
+              setFolderMenu(null)
+              void (async () => {
+                try {
+                  const all: Track[] = []
+                  let offset = 0
+                  for (;;) {
+                    const page = await window.api.library.getTracks('', 1000, offset, folderPath)
+                    all.push(...page.tracks)
+                    offset += page.tracks.length
+                    if (all.length >= page.total || page.tracks.length === 0) break
+                  }
+                  setFolderDeleteTarget({ node: folderMenu.node, tracks: all })
+                } catch (error) {
+                  showError(error instanceof Error ? error.message : 'No se pudieron obtener los tracks.')
+                }
+              })()
+            }}
+          >
+            Eliminar...
+          </button>
+        </div>
+      ) : null}
+
+      {playlistFolderCtxMenu ? (() => {
+        const folder = playlistFolders.find((f) => f.id === playlistFolderCtxMenu.id)
+        if (!folder) return null
+        const close = () => setPlaylistFolderCtxMenu(null)
+        const menuTop = Math.min(playlistFolderCtxMenu.y, Math.max(8, window.innerHeight - 200))
+        const menuLeft = Math.min(playlistFolderCtxMenu.x, Math.max(8, window.innerWidth - 260))
+        const menuMaxH = window.innerHeight - menuTop - 8
+        return (
+          <div className="track-context-menu" style={{ top: menuTop, left: menuLeft, maxHeight: menuMaxH }} onClick={(e) => e.stopPropagation()}>
+            <div className="track-context-title">{folder.name}</div>
+            <button type="button" className="track-context-item" onClick={() => { close(); handleSelectAllVisible() }}>Seleccionar todo</button>
+            <div className="track-context-sep" />
+            <button type="button" className="track-context-item" onClick={() => { close(); void handleCreatePlaylistFolder('Nueva carpeta') }}>Nueva carpeta</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); setCreatingPlaylist(true) }}>Nueva playlist</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); setSmartModal({}) }}>Nueva Smart Playlist</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); void handleRefreshPlaylists() }}>Actualizar Smart Playlists</button>
+            <div className="track-context-sep" />
+            <button type="button" className="track-context-item" onClick={() => { close(); setToast({ id: Date.now(), kind: 'success', message: 'Subcarpetas: próximamente (modelo plano actual).' }) }}>Nueva subcarpeta</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); void (async () => { const ok = await handleCreatePlaylist('Nueva playlist'); if (ok) { const pls = await window.api.playlists.list(); const created = pls.find(p => p.name === 'Nueva playlist' && !p.folderId); if (created) await handleMovePlaylistToFolder(created.id, folder.id) } })() }}>Nueva playlist en carpeta</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); setToast({ id: Date.now(), kind: 'success', message: 'Renombrar carpeta: próximamente.' }) }}>Renombrar carpeta</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); setToast({ id: Date.now(), kind: 'success', message: 'Duplicar: próximamente.' }) }}>Duplicar</button>
+            <div className="track-context-sep" />
+            <button type="button" className="track-context-item danger" onClick={() => { close(); handleBulkDeleteSidebar({ playlists: [], folders: [folder.id] }) }}>Eliminar carpeta</button>
+          </div>
+        )
+      })() : null}
+
+      {playlistCtxMenu ? (() => {
+        const pl = playlists.find((p) => p.id === playlistCtxMenu.id)
+        if (!pl) return null
+        const close = () => setPlaylistCtxMenu(null)
+        const downloading = playlistDownloads.has(pl.id)
+        const menuTop = Math.min(playlistCtxMenu.y, Math.max(8, window.innerHeight - 200))
+        const menuLeft = Math.min(playlistCtxMenu.x, Math.max(8, window.innerWidth - 280))
+        const menuMaxH = window.innerHeight - menuTop - 8
+        return (
+          <div className="track-context-menu" style={{ top: menuTop, left: menuLeft, maxHeight: menuMaxH }} onClick={(e) => e.stopPropagation()}>
+            <div className="track-context-title">{pl.name}</div>
+            {pl.isSmart ? (
+              <>
+                <button
+                  type="button"
+                  className="track-context-item"
+                  onClick={() => {
+                    close()
+                    void (async () => {
+                      try {
+                        const rules = await window.api.playlists.getSmartRules(pl.id)
+                        setSmartModal({ id: pl.id, name: pl.name, rules })
+                      } catch (error) {
+                        showError(error instanceof Error ? error.message : 'No se pudieron cargar las reglas.')
+                      }
+                    })()
+                  }}
+                >
+                  Editar Smart Playlist
+                </button>
+                <div className="track-context-sep" />
+              </>
+            ) : null}
+            <button
+              type="button"
+              className="track-context-item track-context-toggle"
+              onClick={() => {
+                close()
+                setPlaylistDownloadDialog({ id: pl.id, name: pl.name, next: !downloading })
+              }}
+            >
+              <span>Descargar</span>
+              <span className={`menu-toggle${downloading ? ' on' : ''}`}><span className="menu-toggle-knob" /></span>
+            </button>
+            <div className="track-context-sep" />
+            <button type="button" className="track-context-item" onClick={() => { close(); handleSelectAllVisible() }}>Seleccionar todo</button>
+            <div className="track-context-sep" />
+            <button type="button" className="track-context-item" onClick={() => { close(); void handleCreatePlaylistFolder('Nueva carpeta') }}>Nueva carpeta</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); setCreatingPlaylist(true) }}>Nueva playlist</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); setSmartModal({}) }}>Nueva Smart Playlist</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); void handleRefreshPlaylists() }}>Actualizar Smart Playlists</button>
+            <div className="track-context-sep" />
+            <button type="button" className="track-context-item" onClick={() => { close(); setToast({ id: Date.now(), kind: 'success', message: 'Subcarpetas: próximamente (modelo plano actual).' }) }}>Nueva subcarpeta</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); void (async () => { if (!pl.folderId) { setToast({ id: Date.now(), kind: 'error', message: 'Esta playlist no está en una carpeta.' }); return } const ok = await handleCreatePlaylist('Nueva playlist'); if (ok) { const pls = await window.api.playlists.list(); const created = pls.find(p => p.name === 'Nueva playlist' && !p.folderId); if (created) await handleMovePlaylistToFolder(created.id, pl.folderId) } })() }}>Nueva playlist en carpeta</button>
+            <div className="track-context-sep" />
+            <button type="button" className="track-context-item" onClick={() => { close(); const name = window.prompt('Renombrar playlist', pl.name); if (name && name.trim() && name.trim() !== pl.name) void handleRenamePlaylist(pl.id, name.trim()) }}>Renombrar lista</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); void (async () => { try { setPlaylists(await window.api.playlists.duplicate(pl.id)); setToast({ id: Date.now(), kind: 'success', message: `Playlist "${pl.name}" duplicada.` }) } catch (error) { showError(error instanceof Error ? error.message : 'No se pudo duplicar la playlist.') } })() }}>Duplicar</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); setToast({ id: Date.now(), kind: 'success', message: 'Guardar PDF: próximamente.' }) }}>Guardar lista de pistas (PDF)</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); setActive('export') }}>Exportar lista</button>
+            <div className="track-context-sep" />
+            <button type="button" className="track-context-item" onClick={() => { close(); void handleAnalyze() }}>Re-analizar pistas</button>
+            <button type="button" className="track-context-item" onClick={() => { close(); void handleCloudSyncNow() }}>Subir pistas</button>
+            <div className="track-context-sep" />
+            <button type="button" className="track-context-item danger" onClick={() => { close(); void handleDeletePlaylist(pl.id) }}>Eliminar lista</button>
+          </div>
+        )
+      })() : null}
+
+      {playlistDownloadDialog ? (() => {
+        const dialog = playlistDownloadDialog
+        const turningOn = dialog.next
+        return (
+          <div className="modal-backdrop" onClick={() => setPlaylistDownloadDialog(null)}>
+            <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+              <h3>{turningOn ? 'Descargar pistas de la lista' : 'Detener descargas de la lista'}</h3>
+              <p className="modal-copy">
+                {turningOn
+                  ? `Se descargarán las pistas de "${dialog.name}" que estén en la nube y falten en este equipo. Puede tardar y requiere espacio en disco.`
+                  : `Se desactivará la descarga automática para "${dialog.name}". Las descargas que ya existen no se eliminarán.`}
+              </p>
+              <div className="modal-actions">
+                <button className="btn btn-ghost" type="button" onClick={() => setPlaylistDownloadDialog(null)}>
+                  CANCELAR
+                </button>
+                <button
+                  className={`btn ${turningOn ? 'btn-primary' : 'btn-danger'}`}
+                  type="button"
+                  onClick={() => {
+                    setPlaylistDownloadDialog(null)
+                    setPlaylistDownloads((prev) => {
+                      const next = new Set(prev)
+                      if (turningOn) next.add(dialog.id)
+                      else next.delete(dialog.id)
+                      return next
+                    })
+                    if (!turningOn) {
+                      setToast({ id: Date.now(), kind: 'success', message: `Descarga desactivada para "${dialog.name}".` })
+                      return
+                    }
+                    void (async () => {
+                      try {
+                        const tracks = await window.api.playlists.getTracks(dialog.id)
+                        let downloaded = 0
+                        for (const t of tracks) {
+                          const needsAudio = t.driveFileId && !t.filePath
+                          const needsArt = t.driveArtworkId && !t.artworkPath
+                          const needsWf = t.driveWaveformId && !t.waveform
+                          if (needsAudio || needsArt || needsWf) {
+                            try { await window.api.library.downloadTrack(t.id); if (needsAudio) downloaded += 1 } catch { /* continue */ }
+                          }
+                        }
+                        await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+                        await refreshPlaylistsSilently()
+                        setToast({ id: Date.now(), kind: 'success', message: `Descarga de "${dialog.name}" completada: ${downloaded} track(s).` })
+                      } catch (error) {
+                        showError(error instanceof Error ? error.message : 'No se pudieron descargar las pistas de la lista.')
+                      }
+                    })()
+                  }}
+                >
+                  {turningOn ? 'DESCARGAR' : 'APAGAR'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })() : null}
+
+      {smartModal ? (
+        <SmartPlaylistModal
+          initialName={smartModal.name ?? ''}
+          initialRules={smartModal.rules ?? null}
+          playlists={playlists.map((p) => ({ id: p.id, name: p.name }))}
+          onClose={() => setSmartModal(null)}
+          onSave={async (name, rules) => {
+            try {
+              if (smartModal.id) {
+                setPlaylists(await window.api.playlists.updateSmart(smartModal.id, { name, rules }))
+                if (activePlaylistId === smartModal.id) {
+                  setPlaylistTracks(await window.api.playlists.getTracks(smartModal.id))
+                }
+              } else {
+                setPlaylists(await window.api.playlists.createSmart(name, rules))
+              }
+              setSmartModal(null)
+              setToast({ id: Date.now(), kind: 'success', message: `Smart Playlist "${name}" guardada.` })
+            } catch (error) {
+              showError(error instanceof Error ? error.message : 'No se pudo guardar la Smart Playlist.')
+            }
+          }}
+        />
+      ) : null}
+
+      {trackDeleteTarget ? (
+        <TrackDeleteDialog
+          tracks={trackDeleteTarget}
+          isCloudSynced={Boolean(cloudStatus?.userId) && (cloudStatus?.status === 'synced' || cloudStatus?.status === 'syncing')}
+          onClose={() => setTrackDeleteTarget(null)}
+          onConfirm={async (opts) => {
+            try {
+              const ids = trackDeleteTarget.map((t) => t.id)
+              for (const id of ids) {
+                await window.api.library.deleteTrack(id, opts)
+              }
+              setTrackDeleteTarget(null)
+              setSelectedTrackId((current) => (current && ids.includes(current) ? null : current))
+              setPlayerTrackId((current) => (current && ids.includes(current) ? null : current))
+              setSelectedTrackIds((current) => current.filter((id) => !ids.includes(id)))
+              await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+              await refreshPlaylistsSilently()
+              setToast({
+                id: Date.now(),
+                kind: 'success',
+                message: ids.length === 1 ? 'Track eliminado.' : `${ids.length} tracks eliminados.`
+              })
+            } catch (error) {
+              showError(error instanceof Error ? error.message : 'No se pudieron eliminar los tracks.')
+            }
+          }}
+        />
+      ) : null}
+
+      {folderDeleteTarget ? (
+        <FolderDeleteDialog
+          node={folderDeleteTarget.node}
+          tracks={folderDeleteTarget.tracks}
+          isCloudSynced={Boolean(cloudStatus?.userId) && (cloudStatus?.status === 'synced' || cloudStatus?.status === 'syncing')}
+          onClose={() => setFolderDeleteTarget(null)}
+          onConfirm={async (opts) => {
+            try {
+              const ids = folderDeleteTarget.tracks.map((t) => t.id)
+              const cloud = Boolean(cloudStatus?.userId) && (cloudStatus?.status === 'synced' || cloudStatus?.status === 'syncing')
+              if (opts.mode === 'cloud-only') {
+                for (const id of ids) await window.api.library.cloudDeleteTrack(id)
+                setFolderDeleteTarget(null)
+                setToast({ id: Date.now(), kind: 'success', message: `Eliminación en nube encolada para ${ids.length} track(s).` })
+                return
+              }
+              if (opts.mode === 'remove-local') {
+                let cleared = 0
+                for (const t of folderDeleteTarget.tracks) {
+                  if (t.driveFileId && t.filePath) {
+                    await window.api.library.clearLocalTrack(t.id)
+                    cleared += 1
+                  }
+                }
+                await window.api.library.excludeFolder(folderDeleteTarget.node.path)
+                setFolderDeleteTarget(null)
+                await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+                setToast({ id: Date.now(), kind: 'success', message: `Local quitado en ${cleared} track(s). Siguen en nube.` })
+                return
+              }
+              for (const id of ids) {
+                await window.api.library.deleteTrack(id, { cloud, deleteFile: false })
+              }
+              if (opts.mode === 'app+device') {
+                await window.api.library.deleteFolder(folderDeleteTarget.node.path)
+              } else {
+                await window.api.library.excludeFolder(folderDeleteTarget.node.path)
+              }
+              setFolderDeleteTarget(null)
+              setSelectedTrackId((current) => (current && ids.includes(current) ? null : current))
+              setPlayerTrackId((current) => (current && ids.includes(current) ? null : current))
+              setSelectedTrackIds((current) => current.filter((id) => !ids.includes(id)))
+              await Promise.all([loadStats(), loadTracks(query, 0, false), loadFolders()])
+              setToast({
+                id: Date.now(),
+                kind: 'success',
+                message: `Carpeta eliminada de la app${cloud ? ' y la nube' : ''}${opts.mode === 'app+device' ? ' y del dispositivo' : ''}.`
+              })
+            } catch (error) {
+              showError(error instanceof Error ? error.message : 'No se pudo eliminar la carpeta.')
+            }
+          }}
+        />
+      ) : null}
+
+      {playlistDeleteTarget ? (
+        <DeleteConfirmDialog
+          title={
+            playlistDeleteTarget.playlists.length + playlistDeleteTarget.folders.length === 1
+              ? playlistDeleteTarget.folders.length === 1
+                ? 'Eliminar carpeta'
+                : 'Eliminar playlist'
+              : `Eliminar ${playlistDeleteTarget.playlists.length + playlistDeleteTarget.folders.length} elementos`
+          }
+          label={
+            playlistDeleteTarget.playlists.length + playlistDeleteTarget.folders.length === 1 ? (
+              <strong>
+                {playlistDeleteTarget.folders[0]?.name ?? playlistDeleteTarget.playlists[0]?.name}
+              </strong>
+            ) : (
+              <strong>
+                {playlistDeleteTarget.playlists.length} playlist(s), {playlistDeleteTarget.folders.length} carpeta(s)
+              </strong>
+            )
+          }
+          isCloudSynced={Boolean(cloudStatus?.userId) && (cloudStatus?.status === 'synced' || cloudStatus?.status === 'syncing')}
+          showFileStep={false}
+          onClose={() => setPlaylistDeleteTarget(null)}
+          onConfirm={async (opts) => {
+            try {
+              const { playlists: pls, folders: flds } = playlistDeleteTarget
+              for (const p of pls) await window.api.playlists.remove(p.id, { cloud: opts.cloud })
+              for (const f of flds) await window.api.playlists.removeFolder(f.id, { cloud: opts.cloud })
+              const [nextPlaylists, nextFolders] = await Promise.all([
+                window.api.playlists.list(),
+                window.api.playlists.listFolders()
+              ])
+              setPlaylists(nextPlaylists)
+              setPlaylistFolders(nextFolders)
+              if (activePlaylistId && pls.some((p) => p.id === activePlaylistId)) {
+                setActivePlaylistId(null)
+                setPlaylistTracks([])
+                setCollectionKind('all')
+              }
+              setPlaylistDeleteTarget(null)
+              setToast({
+                id: Date.now(),
+                kind: 'success',
+                message: `${pls.length + flds.length} elemento(s) eliminados.`
+              })
+            } catch (error) {
+              showError(error instanceof Error ? error.message : 'No se pudieron eliminar los elementos.')
+            }
+          }}
         />
       ) : null}
 

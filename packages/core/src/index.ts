@@ -52,10 +52,16 @@ export interface Track {
   energy?: number
   rating?: number
   comment?: string
-  filePath: string
+  filePath: string | null
   fileSize?: number
   fileHash?: string
   artworkPath?: string
+  /** Google Drive file id for cloud-synced audio (appDataFolder). */
+  driveFileId?: string
+  /** Google Drive file id for synced artwork. */
+  driveArtworkId?: string
+  /** Google Drive file id for synced waveform JSON. */
+  driveWaveformId?: string
   /** Camelot notation (e.g. 8A) when known or detected. */
   camelotKey?: string
   /** Peak waveform buckets (0..255) produced by the analysis worker. */
@@ -66,6 +72,18 @@ export interface Track {
   analyzedAt?: ISODateString
   bpmConfidence?: number
   keyConfidence?: number
+  composer?: string
+  kind?: string
+  label?: string
+  mix?: string
+  remixer?: string
+  tags?: string
+  grouping?: string
+  bitrate?: number
+  playCount?: number
+  sampleRate?: number
+  trackColor?: string
+  isFavourite?: boolean
   addedAt: ISODateString
   updatedAt: ISODateString
 }
@@ -227,6 +245,7 @@ export interface PlaylistSummary {
   trackCount: number
   folderId?: string | null
   updatedAt: ISODateString
+  syncStatus?: 'local' | 'pending' | 'synced'
 }
 
 export interface PlaylistFolderSummary {
@@ -235,6 +254,7 @@ export interface PlaylistFolderSummary {
   playlistCount: number
   createdAt: ISODateString
   updatedAt: ISODateString
+  syncStatus?: 'local' | 'pending' | 'synced'
 }
 
 export interface LibraryStats {

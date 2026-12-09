@@ -1,13 +1,17 @@
-import { app, BrowserWindow, Menu, protocol, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, protocol, shell } from 'electron'
 import { join } from 'node:path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import { APP_ID, APP_NAME } from '@setforge/core'
+import { accessAccounts } from './access'
 import { cloudSync } from './cloud'
 import { hasFirebaseCredentials, loadFirebaseConfig } from './cloudConfig'
 import { closeDb, getDb } from './db'
-import { registerIpcHandlers } from './ipc'
+import { registerIpcHandlers, setAccessSessionHandler } from './ipc'
+import { ensureSetforgeStructure } from './drive'
+import { installLogger, loadRuntimeSettings, logInfo } from './logger'
 import { registerMediaProtocol } from './media'
 import { startRendererServer, stopRendererServer } from './rendererServer'
+import { runtimeSettings } from './runtime'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -16,6 +20,7 @@ protocol.registerSchemesAsPrivileged([
       standard: true,
       secure: true,
       supportFetchAPI: true,
+      corsEnabled: true,
       stream: true
     }
   }
@@ -23,7 +28,48 @@ protocol.registerSchemesAsPrivileged([
 
 app.setName(APP_NAME)
 
-async function createWindow(): Promise<BrowserWindow> {
+let mainWindow: BrowserWindow | null = null
+let loginWindow: BrowserWindow | null = null
+let transitioningWindows = false
+
+function rendererQuery(login: boolean): string {
+  return login ? '?window=login' : ''
+}
+
+async function loadRenderer(window: BrowserWindow, login: boolean): Promise<void> {
+  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+    const url = new URL(process.env['ELECTRON_RENDERER_URL'])
+    if (login) url.searchParams.set('window', 'login')
+    void window.loadURL(url.toString())
+    return
+  }
+  // `http://localhost` is an authorized Firebase domain; `file://` is not,
+  // so Google sign-in would fail with `auth/unauthorized-domain`.
+  const base = await startRendererServer(join(__dirname, '../renderer'))
+  void window.loadURL(`${base}${rendererQuery(login)}`)
+}
+
+function configureWindow(window: BrowserWindow): void {
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    // Firebase/Google OAuth needs a real popup window that can talk back to
+    // the renderer. Everything else opens in the system browser.
+    const isAuthPopup =
+      /^https:\/\/([a-z0-9-]+\.)*(firebaseapp\.com|google\.com|googleusercontent\.com)\//i.test(url)
+    if (isAuthPopup) {
+      return { action: 'allow' }
+    }
+    void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+}
+
+function createMainWindow(): BrowserWindow {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show()
+    mainWindow.focus()
+    return mainWindow
+  }
+
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -41,57 +87,147 @@ async function createWindow(): Promise<BrowserWindow> {
       // module, which is available in a sandboxed renderer.
       sandbox: true,
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      autoplayPolicy: 'no-user-gesture-required'
     }
   })
+  mainWindow = window
 
   window.on('ready-to-show', () => {
     window.show()
   })
 
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    // Firebase/Google OAuth needs a real popup window that can talk back to
-    // the renderer. Everything else opens in the system browser.
-    const isAuthPopup =
-      /^https:\/\/([a-z0-9-]+\.)*(firebaseapp\.com|google\.com|googleusercontent\.com)\//i.test(url)
-    if (isAuthPopup) {
-      return { action: 'allow' }
+  let quitConfirmed = false
+  window.on('close', (event) => {
+    // Login <-> app transitions are programmatic; never ask to quit.
+    if (transitioningWindows || quitConfirmed || !runtimeSettings.confirmBeforeQuit) return
+    const choice = dialog.showMessageBoxSync(window, {
+      type: 'question',
+      buttons: ['Cancelar', 'Salir'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      title: 'Salir de SetForge',
+      message: '¿Seguro que quieres salir de SetForge?',
+      detail: 'La reproducción y las exportaciones en curso se detendrán.'
+    })
+    if (choice === 1) {
+      quitConfirmed = true
+    } else {
+      event.preventDefault()
     }
-    void shell.openExternal(url)
-    return { action: 'deny' }
   })
 
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    void window.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  } else {
-    // `http://localhost` is an authorized Firebase domain; `file://` is not,
-    // so Google sign-in would fail with `auth/unauthorized-domain`.
-    const url = await startRendererServer(join(__dirname, '../renderer'))
-    void window.loadURL(url)
-  }
+  window.on('closed', () => {
+    if (mainWindow === window) mainWindow = null
+  })
 
+  configureWindow(window)
+  void loadRenderer(window, false)
   return window
 }
 
-app.whenReady().then(() => {
+function createLoginWindow(): BrowserWindow {
+  if (loginWindow && !loginWindow.isDestroyed()) {
+    loginWindow.show()
+    loginWindow.focus()
+    return loginWindow
+  }
+
+  const window = new BrowserWindow({
+    width: 500,
+    height: 760,
+    minWidth: 440,
+    minHeight: 640,
+    show: false,
+    autoHideMenuBar: true,
+    backgroundColor: '#08090d',
+    title: `${APP_NAME} · Iniciar sesión`,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      autoplayPolicy: 'no-user-gesture-required'
+    }
+  })
+  loginWindow = window
+
+  window.on('ready-to-show', () => {
+    window.show()
+  })
+
+  window.on('closed', () => {
+    if (loginWindow === window) loginWindow = null
+  })
+
+  configureWindow(window)
+  void loadRenderer(window, true)
+  return window
+}
+
+function showMainWindow(): void {
+  createMainWindow()
+  if (loginWindow && !loginWindow.isDestroyed()) {
+    transitioningWindows = true
+    loginWindow.close()
+    transitioningWindows = false
+  }
+}
+
+function showLoginWindow(): void {
+  createLoginWindow()
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    transitioningWindows = true
+    mainWindow.close()
+    transitioningWindows = false
+  }
+}
+
+app.whenReady().then(async () => {
+  loadRuntimeSettings()
+  installLogger()
+  logInfo('[app] Starting', { version: app.getVersion(), platform: process.platform })
   electronApp.setAppUserModelId(APP_ID)
 
   getDb()
+  ensureSetforgeStructure()
   registerMediaProtocol()
-  registerIpcHandlers()
 
   const firebaseConfig = loadFirebaseConfig()
+  const firebaseReady = hasFirebaseCredentials(firebaseConfig)
 
-  if (hasFirebaseCredentials(firebaseConfig)) {
-    void cloudSync
-      .start(firebaseConfig)
-      .then(() => {
-        cloudSync.startAutoSync(60_000)
-      })
-      .catch((error) => {
-        // Cloud sync starts lazily; local-first behavior must not block the app.
-        console.error('Cloud sync no disponible:', error)
-      })
+  // Restore the Firebase Auth session before deciding which window to show.
+  try {
+    await accessAccounts.init(firebaseConfig)
+  } catch (error) {
+    console.error('No se pudo restaurar la sesión de acceso:', error)
+  }
+
+  setAccessSessionHandler((signedIn) => {
+    if (!signedIn) {
+      void cloudSync.disconnect()
+      showLoginWindow()
+      return
+    }
+    // Access persists. Cloud reconnects automatically only if the user enabled it.
+    if (firebaseReady && cloudSync.isCloudEnabledPreference()) {
+      void cloudSync
+        .start(firebaseConfig, accessAccounts.auth ?? undefined)
+        .catch((error) => {
+          console.error('Cloud sync no disponible:', error)
+        })
+        .finally(() => showMainWindow())
+      return
+    }
+    showMainWindow()
+  })
+  registerIpcHandlers()
+
+  if (firebaseReady && accessAccounts.status().signedIn && cloudSync.isCloudEnabledPreference()) {
+    await cloudSync.start(firebaseConfig, accessAccounts.auth ?? undefined).catch((error) => {
+      console.error('Cloud sync no disponible:', error)
+    })
   }
 
   if (process.platform !== 'darwin') {
@@ -102,10 +238,19 @@ app.whenReady().then(() => {
     optimizer.watchWindowShortcuts(window)
   })
 
-  void createWindow()
+  if (accessAccounts.status().signedIn) {
+    createMainWindow()
+  } else {
+    createLoginWindow()
+  }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) void createWindow()
+    if (BrowserWindow.getAllWindows().length > 0) return
+    if (accessAccounts.status().signedIn) {
+      createMainWindow()
+    } else {
+      createLoginWindow()
+    }
   })
 })
 

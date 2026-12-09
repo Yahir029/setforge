@@ -12,6 +12,8 @@ interface PlaylistPanelProps {
   onStartCreate: () => void
   onCancelCreate: () => void
   onCreate: (name: string) => Promise<boolean>
+  onCreateFolder: (name: string) => Promise<boolean>
+  onCreateSmartPlaylist: () => void
   onSelect: (id: string) => void
   onRename: (id: string, name: string) => Promise<boolean>
   onDelete: (id: string) => void
@@ -21,6 +23,9 @@ interface PlaylistPanelProps {
   onBulkDelete: (selection: { playlists: string[]; folders: string[] }) => void
   onSelectAll: () => void
   onRefreshPlaylists: () => void
+  onPlaylistContextMenu?: (id: string, x: number, y: number) => void
+  onFolderContextMenu?: (id: string, x: number, y: number) => void
+  onNotify?: (kind: 'success' | 'error', message: string) => void
 }
 
 function NoteIcon(): ReactNode {
@@ -94,6 +99,8 @@ export default function PlaylistPanel({
   onStartCreate,
   onCancelCreate,
   onCreate,
+  onCreateFolder,
+  onCreateSmartPlaylist,
   onSelect,
   onRename,
   onDelete,
@@ -102,7 +109,10 @@ export default function PlaylistPanel({
   onDeleteFolder,
   onBulkDelete,
   onSelectAll,
-  onRefreshPlaylists
+  onRefreshPlaylists,
+  onPlaylistContextMenu,
+  onFolderContextMenu,
+  onNotify
 }: PlaylistPanelProps): ReactNode {
   const [name, setName] = useState('')
   const [renameId, setRenameId] = useState<string | null>(null)
@@ -114,6 +124,9 @@ export default function PlaylistPanel({
   const [moreOpen, setMoreOpen] = useState(false)
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set())
   const [selectedItems, setSelectedItems] = useState<Set<string>>(() => new Set())
+  const [creatingFolder, setCreatingFolder] = useState(false)
+  const [folderName, setFolderName] = useState('')
+  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null)
 
   const normalizedFilter = filter.trim().toLowerCase()
   const filteredPlaylists = normalizedFilter
@@ -157,6 +170,16 @@ export default function PlaylistPanel({
     if (created) {
       setName('')
       onCancelCreate()
+    }
+  }
+
+  const submitCreateFolder = async (): Promise<void> => {
+    const value = folderName.trim()
+    if (!value) return
+    const created = await onCreateFolder(value)
+    if (created) {
+      setFolderName('')
+      setCreatingFolder(false)
     }
   }
 
@@ -212,7 +235,7 @@ export default function PlaylistPanel({
         {renameId === playlist.id ? (
           <form
             className="sidebar-playlist-rename"
-            style={{ marginLeft: 0 }}
+            style={{ marginLeft: indent * 14 }}
             onSubmit={(event) => {
               event.preventDefault()
               void submitRename()
@@ -236,12 +259,38 @@ export default function PlaylistPanel({
             <button
               type="button"
               className={`sidebar-playlist${isActive ? ' active' : ''}`}
-              style={{ marginLeft: 0 }}
+              style={{ marginLeft: indent * 14 }}
+              draggable
+              onDragStart={(event) => {
+                event.dataTransfer.setData('text/x-setforge-playlist', playlist.id)
+                event.dataTransfer.effectAllowed = 'move'
+              }}
               onClick={() => onSelect(playlist.id)}
               title={playlist.name}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                onPlaylistContextMenu?.(playlist.id, event.clientX, event.clientY)
+              }}
             >
-              <NoteIcon />
+              {playlist.isSmart ? <span className="smart-bolt" aria-hidden="true">⚡</span> : <NoteIcon />}
               <span className="sidebar-playlist-name">{playlist.name}</span>
+              <span
+                className={`playlist-sync-dot ${playlist.syncStatus === 'synced' ? 'synced' : (playlist.syncStatus ?? 'local')}`}
+                title={
+                  playlist.syncStatus === 'synced'
+                    ? 'En la nube (sincronizada)'
+                    : playlist.syncStatus === 'pending'
+                      ? 'Solo local (pendiente de subir a la nube)'
+                      : 'Solo local'
+                }
+                aria-label={
+                  playlist.syncStatus === 'synced'
+                    ? 'En la nube (sincronizada)'
+                    : playlist.syncStatus === 'pending'
+                      ? 'Solo local (pendiente de subir a la nube)'
+                      : 'Solo local'
+                }
+              />
               <span className="sidebar-playlist-count">{playlist.trackCount}</span>
             </button>
             <button
@@ -351,7 +400,22 @@ export default function PlaylistPanel({
         </div>
       ) : null}
 
-      <div className="sidebar-playlist-list">
+      <div
+        className="sidebar-playlist-list"
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes('text/x-setforge-playlist')) {
+            event.preventDefault()
+          }
+        }}
+        onDrop={(event) => {
+          const pid = event.dataTransfer.getData('text/x-setforge-playlist')
+          if (pid) {
+            event.preventDefault()
+            setDragOverFolder(null)
+            onMoveToFolder(pid, null)
+          }
+        }}
+      >
         {normalizedFilter ? (
           filteredPlaylists.length === 0 ? (
             <p className="sidebar-playlist-empty">Sin resultados</p>
@@ -380,12 +444,50 @@ export default function PlaylistPanel({
                     </button>
                     <button
                       type="button"
-                      className="sidebar-folder-row"
+                      className={`sidebar-folder-row${dragOverFolder === folder.id ? ' drag-over' : ''}`}
                       onClick={() => toggleFolder(folder.id)}
+                      onDragOver={(event) => {
+                        if (event.dataTransfer.types.includes('text/x-setforge-playlist')) {
+                          event.preventDefault()
+                          setDragOverFolder(folder.id)
+                        }
+                      }}
+                      onDragLeave={() => setDragOverFolder((cur) => (cur === folder.id ? null : cur))}
+                      onDrop={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        const pid = event.dataTransfer.getData('text/x-setforge-playlist')
+                        setDragOverFolder(null)
+                        if (pid) {
+                          onMoveToFolder(pid, folder.id)
+                          setCollapsedFolders((prev) => { const next = new Set(prev); next.delete(folder.id); return next })
+                        }
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault()
+                        onFolderContextMenu?.(folder.id, event.clientX, event.clientY)
+                      }}
                     >
                       <span className={`tree-caret${open ? ' open' : ''}`}>▸</span>
                       <FolderIcon />
                       <span className="sidebar-folder-name">{folder.name}</span>
+                      <span
+                        className={`playlist-sync-dot ${folder.syncStatus === 'synced' ? 'synced' : (folder.syncStatus ?? 'local')}`}
+                        title={
+                          folder.syncStatus === 'synced'
+                            ? 'En la nube (sincronizada)'
+                            : folder.syncStatus === 'pending'
+                              ? 'Solo local (pendiente de subir a la nube)'
+                              : 'Solo local'
+                        }
+                        aria-label={
+                          folder.syncStatus === 'synced'
+                            ? 'En la nube (sincronizada)'
+                            : folder.syncStatus === 'pending'
+                              ? 'Solo local (pendiente de subir a la nube)'
+                              : 'Solo local'
+                        }
+                      />
                       <span className="sidebar-playlist-count">{items.length}</span>
                     </button>
                     <button
@@ -412,7 +514,38 @@ export default function PlaylistPanel({
       </div>
 
       <div className="sidebar-playlist-actions">
-        {creating ? (
+        {creatingFolder ? (
+          <form
+            className="sidebar-playlist-create"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void submitCreateFolder()
+            }}
+          >
+            <input
+              value={folderName}
+              onChange={(event) => setFolderName(event.target.value)}
+              placeholder="Nombre de la carpeta"
+              aria-label="Nombre de la nueva carpeta"
+              autoFocus
+            />
+            <div className="sidebar-playlist-create-actions">
+              <button type="submit" className="btn btn-primary btn-small">
+                Crear
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={() => {
+                  setFolderName('')
+                  setCreatingFolder(false)
+                }}
+              >
+                Cancelar
+              </button>
+            </div>
+          </form>
+        ) : creating ? (
           <form
             className="sidebar-playlist-create"
             onSubmit={(event) => {
@@ -465,14 +598,11 @@ export default function PlaylistPanel({
               <button
                 type="button"
                 onClick={() => {
-                  if (selectedItems.size === allItemIds().length) clearSelection()
-                  else selectAllItems()
+                  setCreatingFolder(true)
                   setMoreOpen(false)
                 }}
               >
-                {selectedItems.size === allItemIds().length && allItemIds().length > 0
-                  ? 'Deseleccionar todo'
-                  : 'Seleccionar todo'}
+                Nueva Carpeta
               </button>
               <button
                 type="button"
@@ -486,11 +616,21 @@ export default function PlaylistPanel({
               <button
                 type="button"
                 onClick={() => {
-                  onRefreshPlaylists()
+                  onCreateSmartPlaylist()
                   setMoreOpen(false)
                 }}
               >
-                Refrescar playlist
+                Nueva Smart Playlist
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onRefreshPlaylists()
+                  onNotify?.('success', 'Smart Playlists recargadas (próximamente).')
+                  setMoreOpen(false)
+                }}
+              >
+                Recargar Smart Playlist
               </button>
             </div>
           ) : null}

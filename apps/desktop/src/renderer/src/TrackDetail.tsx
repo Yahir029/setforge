@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { MouseEvent, ReactNode } from 'react'
+import type { MouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { formatBpm, formatDuration, formatEnergy } from '@setforge/core'
 import type { CuePoint, Track } from '@setforge/core'
 import type { TrackDetail as TrackDetailPayload } from '../../shared/ipc'
+import { loadSettings } from './settings'
 
 const CUE_COLORS = [
   '#ff7a3d',
@@ -15,20 +16,50 @@ const CUE_COLORS = [
   '#a3e635'
 ]
 
-const WAVE_HEIGHT = 80
+const WAVE_HEIGHT = 92
+const OVERVIEW_HEIGHT = 26
+const WINDOW_SECONDS = 32
+
+function formatTrackKey(track: Track): string {
+  const format = loadSettings().keyDisplayFormat
+  if (format === 'Classic') return track.musicalKey ?? track.camelotKey ?? '—'
+  return track.camelotKey ?? track.musicalKey ?? '—'
+}
 
 type PlayerTab = 'cues' | 'memory' | 'loops'
+type PlayerLayout = 'default' | 'player1' | 'player2' | 'simple'
+
+const TAB_LABELS: Record<PlayerTab, string> = {
+  cues: 'Cues',
+  memory: 'Memory',
+  loops: 'Loops'
+}
 
 interface TrackDetailProps {
   trackId: string
   refreshKey: number
+  autoPlayNonce?: number
   onClose: () => void
   onChanged: () => void
   onError: (message: string) => void
+  queue?: string[]
+  onSelectTrack?: (id: string) => void
 }
 
 function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value
+}
+
+function reverseAudioBuffer(context: AudioContext, buffer: AudioBuffer): AudioBuffer {
+  const reversed = context.createBuffer(buffer.numberOfChannels, buffer.length, buffer.sampleRate)
+  for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
+    const source = buffer.getChannelData(channel)
+    const target = reversed.getChannelData(channel)
+    for (let index = 0, mirror = source.length - 1; index < source.length; index += 1, mirror -= 1) {
+      target[index] = source[mirror] ?? 0
+    }
+  }
+  return reversed
 }
 
 type IconName =
@@ -145,7 +176,7 @@ function Artwork({ track }: { track: Track }): ReactNode {
 
   return (
     <span className="player-art player-art-fallback">
-      <Icon name="spark" size={24} />
+      <Icon name="spark" size={26} />
     </span>
   )
 }
@@ -153,9 +184,12 @@ function Artwork({ track }: { track: Track }): ReactNode {
 export default function TrackDetail({
   trackId,
   refreshKey,
+  autoPlayNonce = 0,
   onClose,
   onChanged,
-  onError
+  onError,
+  queue,
+  onSelectTrack
 }: TrackDetailProps): ReactNode {
   const [detail, setDetail] = useState<TrackDetailPayload | null>(null)
   const [loading, setLoading] = useState(true)
@@ -164,20 +198,62 @@ export default function TrackDetail({
   const [time, setTime] = useState(0)
   const [mediaDuration, setMediaDuration] = useState(0)
   const [canvasWidth, setCanvasWidth] = useState(0)
+  const [overviewWidth, setOverviewWidth] = useState(0)
   const [addingCue, setAddingCue] = useState(false)
   const [volume, setVolume] = useState(0.8)
-  const [shuffle, setShuffle] = useState(false)
+  const [shuffle, setShuffle] = useState(
+    () => window.localStorage.getItem('setforge.playerShuffle') === '1'
+  )
   const [showGrid, setShowGrid] = useState(true)
+  const [showGridControls, setShowGridControls] = useState(false)
+  const [jumpSize, setJumpSize] = useState(4)
+  const [memoryPoints, setMemoryPoints] = useState<number[]>([])
+  const [loops, setLoops] = useState<Array<{ id: string; start: number; end: number; name: string }>>([])
+  const [loopDraftStart, setLoopDraftStart] = useState<number | null>(null)
+  const [activeLoopIndex, setActiveLoopIndex] = useState<number | null>(null)
   const [showInfo, setShowInfo] = useState(false)
-  const [showCues, setShowCues] = useState(true)
+  const [layout, setLayout] = useState<PlayerLayout>(() => {
+    const saved = window.localStorage.getItem('setforge.playerLayout')
+    return saved === 'player1' || saved === 'player2' || saved === 'simple' ? saved : 'default'
+  })
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false)
+  const [cuesMenuOpen, setCuesMenuOpen] = useState(false)
   const [zoom, setZoom] = useState(1)
+  const [dragging, setDragging] = useState(false)
   const [tab, setTab] = useState<PlayerTab>('cues')
+  const [cueBank, setCueBank] = useState<0 | 8>(0)
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const waveRef = useRef<HTMLDivElement | null>(null)
-  const waveInnerRef = useRef<HTMLDivElement | null>(null)
-  const playheadRef = useRef<HTMLDivElement | null>(null)
+  const overviewCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const overviewRef = useRef<HTMLDivElement | null>(null)
+  const overviewPlayheadRef = useRef<HTMLDivElement | null>(null)
+  const waveViewportRef = useRef<HTMLDivElement | null>(null)
+  const dragRef = useRef<{
+    startX: number
+    startTime: number
+    moved: boolean
+    lastX: number
+    lastAt: number
+  } | null>(null)
+  const scratchRef = useRef<{ active: boolean; wasPlaying: boolean }>({
+    active: false,
+    wasPlaying: false
+  })
+  const audioContextRef = useRef<AudioContext | null>(null)
+  const scrubDataRef = useRef<{
+    trackId: string
+    buffer: AudioBuffer
+    reversed: AudioBuffer | null
+  } | null>(null)
+  const scrubSpeedRef = useRef(0)
+  const scrubTargetRef = useRef(0)
+  const lastGrainAtRef = useRef(0)
+  const grainSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set())
+  const volumeRef = useRef(volume)
+  const playCountedRef = useRef<string | null>(null)
+  const autoplayRef = useRef(false)
+  const pendingAutoplayRef = useRef(false)
 
   const load = useCallback(
     async (reset: boolean): Promise<void> => {
@@ -202,6 +278,7 @@ export default function TrackDetail({
   )
 
   useEffect(() => {
+    playCountedRef.current = null
     setDetail(null)
     setTime(0)
     setMediaDuration(0)
@@ -217,7 +294,7 @@ export default function TrackDetail({
   }, [refreshKey])
 
   useEffect(() => {
-    const element = waveInnerRef.current
+    const element = waveViewportRef.current
     if (!element) return
 
     const observer = new ResizeObserver((entries) => {
@@ -228,14 +305,166 @@ export default function TrackDetail({
     observer.observe(element)
     setCanvasWidth(element.clientWidth)
     return () => observer.disconnect()
-  }, [detail, zoom])
+  }, [detail, layout])
+
+  useEffect(() => {
+    const element = overviewRef.current
+    if (!element) return
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry) setOverviewWidth(entry.contentRect.width)
+    })
+
+    observer.observe(element)
+    setOverviewWidth(element.clientWidth)
+    return () => observer.disconnect()
+  }, [detail, layout])
 
   const duration = mediaDuration || detail?.track.duration || 0
 
   useEffect(() => {
     const ratio = duration > 0 ? clamp(time / duration, 0, 1) : 0
-    if (playheadRef.current) playheadRef.current.style.left = `${ratio * 100}%`
+    if (overviewPlayheadRef.current) overviewPlayheadRef.current.style.left = `${ratio * 100}%`
   }, [time, duration])
+
+  const drawMainWave = useCallback(
+    (currentTime: number): void => {
+      const canvas = canvasRef.current
+      if (!canvas || canvasWidth <= 0) return
+
+      const context = canvas.getContext('2d')
+      if (!context) return
+
+      const dpr = window.devicePixelRatio || 1
+      const pixelWidth = Math.round(canvasWidth * dpr)
+      const pixelHeight = Math.round(WAVE_HEIGHT * dpr)
+      if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+        canvas.width = pixelWidth
+        canvas.height = pixelHeight
+      }
+      context.setTransform(dpr, 0, 0, dpr, 0, 0)
+      context.clearRect(0, 0, canvasWidth, WAVE_HEIGHT)
+
+      const peaks = detail?.track.waveform ?? []
+      const track = detail?.track
+      const total = mediaDuration || track?.duration || 0
+      const windowSeconds = WINDOW_SECONDS / zoom
+      const start = currentTime - windowSeconds / 2
+      const end = currentTime + windowSeconds / 2
+
+      if (!track || peaks.length === 0 || total <= 0) {
+        context.fillStyle = 'rgba(255, 255, 255, 0.08)'
+        context.fillRect(0, WAVE_HEIGHT / 2 - 1, canvasWidth, 2)
+        return
+      }
+
+      if (track.bpm && track.bpm > 0) {
+        const beat = 60 / track.bpm
+        const rawOffset = track.beatOffset ?? 0
+        // Anchor grid to waveform start (never before 0).
+        const offset = ((rawOffset % beat) + beat) % beat
+        const firstBeat = Math.floor((Math.max(0, start) - offset) / beat)
+        const lastBeat = Math.ceil((Math.min(total, end) - offset) / beat)
+        for (let index = firstBeat; index <= lastBeat; index += 1) {
+          const position = offset + index * beat
+          if (position < 0 || position > total) continue
+          const x = ((position - start) / windowSeconds) * canvasWidth
+          if (x < -2 || x > canvasWidth + 2) continue
+          const isBar = ((index % 4) + 4) % 4 === 0
+          context.fillStyle = isBar ? 'rgba(255, 255, 255, 0.42)' : 'rgba(255, 255, 255, 0.16)'
+          context.fillRect(Math.round(x), 0, isBar ? 2 : 1, WAVE_HEIGHT)
+        }
+      }
+
+      const bars = Math.max(80, Math.min(460, Math.floor(canvasWidth / 2.4)))
+      const middle = WAVE_HEIGHT / 2
+      const gradient = context.createLinearGradient(0, 0, canvasWidth, 0)
+      gradient.addColorStop(0, '#ff9a4d')
+      gradient.addColorStop(0.55, '#ff6a2b')
+      gradient.addColorStop(1, '#ff3d3d')
+      const barWidth = Math.max(1, canvasWidth / bars - 0.6)
+
+      for (let bar = 0; bar < bars; bar += 1) {
+        const fromTime = start + (bar / bars) * windowSeconds
+        const toTime = start + ((bar + 1) / bars) * windowSeconds
+        if (toTime < 0 || fromTime > total) continue
+
+        const from = clamp(
+          Math.floor((Math.max(0, fromTime) / total) * peaks.length),
+          0,
+          peaks.length - 1
+        )
+        const to = clamp(
+          Math.ceil((Math.min(total, toTime) / total) * peaks.length),
+          from + 1,
+          peaks.length
+        )
+        let value = 0
+        for (let index = from; index < to; index += 1) {
+          const peak = peaks[index] ?? 0
+          if (peak > value) value = peak
+        }
+
+        const height = Math.max(1, (value / 255) * (WAVE_HEIGHT * 0.94))
+        const x = (bar / bars) * canvasWidth
+
+        // Blue halo behind, orange core on top (MIXO-style two-tone wave).
+        context.globalAlpha = 0.5 + 0.5 * (value / 255)
+        context.fillStyle = '#2f66ff'
+        context.fillRect(x, middle - height / 2, barWidth, height)
+
+        const core = height * 0.74
+        context.globalAlpha = 0.85 + 0.15 * (value / 255)
+        context.fillStyle = gradient
+        context.fillRect(x, middle - core / 2, barWidth, core)
+      }
+
+      context.globalAlpha = 1
+
+      // Phrase markers every 2 bars, numbered inside the visible window.
+      if (track.bpm && track.bpm > 0) {
+        const beat = 60 / track.bpm
+        const markerSeconds = beat * 8
+        const firstMarker = Math.ceil(Math.max(0, start) / markerSeconds)
+        const lastMarker = Math.floor(Math.min(total, end) / markerSeconds)
+        let label = 1
+        for (let marker = firstMarker; marker <= lastMarker; marker += 1) {
+          const position = marker * markerSeconds
+          const x = ((position - start) / windowSeconds) * canvasWidth
+          if (x < 0 || x > canvasWidth) continue
+          context.fillStyle = 'rgba(255, 255, 255, 0.35)'
+          context.fillRect(Math.round(x), 0, 1, WAVE_HEIGHT)
+          context.font = '600 10px ui-sans-serif, system-ui, sans-serif'
+          context.fillStyle = 'rgba(255, 255, 255, 0.8)'
+          context.fillText(String(label), Math.min(x + 4, canvasWidth - 12), 13)
+          label += 1
+        }
+      }
+
+      // Cue markers inside the visible window.
+      detail.cuePoints.forEach((cue, index) => {
+        const x = ((cue.position - start) / windowSeconds) * canvasWidth
+        if (x < 0 || x > canvasWidth) return
+        context.fillStyle = cue.color ?? CUE_COLORS[0] ?? '#ff7a3d'
+        context.fillRect(Math.round(x), 0, 2, WAVE_HEIGHT)
+        context.beginPath()
+        context.moveTo(x - 5, 0)
+        context.lineTo(x + 5, 0)
+        context.lineTo(x, 7)
+        context.closePath()
+        context.fill()
+        context.font = '600 11px ui-sans-serif, system-ui, sans-serif'
+        context.fillStyle = '#ffffff'
+        context.fillText(String(index + 1), Math.min(x + 5, canvasWidth - 12), 13)
+      })
+    },
+    [canvasWidth, detail, mediaDuration, showGrid, zoom]
+  )
+
+  useEffect(() => {
+    drawMainWave(time)
+  }, [drawMainWave, time])
 
   useEffect(() => {
     if (!playing) return
@@ -246,8 +475,10 @@ export default function TrackDetail({
       if (audio) {
         const total = audio.duration
         if (Number.isFinite(total) && total > 0) {
-          const ratio = clamp(audio.currentTime / total, 0, 1)
-          if (playheadRef.current) playheadRef.current.style.left = `${ratio * 100}%`
+          drawMainWave(audio.currentTime)
+          if (overviewPlayheadRef.current) {
+            overviewPlayheadRef.current.style.left = `${clamp(audio.currentTime / total, 0, 1) * 100}%`
+          }
         }
       }
       frame = requestAnimationFrame(tick)
@@ -255,56 +486,39 @@ export default function TrackDetail({
 
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
-  }, [playing])
+  }, [playing, drawMainWave])
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = volume
-  }, [volume, detail])
+  }, [volume, detail, trackId])
 
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas || canvasWidth <= 0) return
+    window.localStorage.setItem('setforge.playerLayout', layout)
+  }, [layout])
+
+  useEffect(() => {
+    const canvas = overviewCanvasRef.current
+    if (!canvas || overviewWidth <= 0) return
 
     const context = canvas.getContext('2d')
     if (!context) return
 
     const dpr = window.devicePixelRatio || 1
-    canvas.width = Math.round(canvasWidth * dpr)
-    canvas.height = Math.round(WAVE_HEIGHT * dpr)
+    canvas.width = Math.round(overviewWidth * dpr)
+    canvas.height = Math.round(OVERVIEW_HEIGHT * dpr)
     context.setTransform(dpr, 0, 0, dpr, 0, 0)
-    context.clearRect(0, 0, canvasWidth, WAVE_HEIGHT)
+    context.clearRect(0, 0, overviewWidth, OVERVIEW_HEIGHT)
 
     const peaks = detail?.track.waveform ?? []
-    const track = detail?.track
-    const total = mediaDuration || track?.duration || 0
-
-    if (!track || peaks.length === 0) {
+    if (peaks.length === 0) {
       context.fillStyle = 'rgba(255, 255, 255, 0.08)'
-      context.fillRect(0, WAVE_HEIGHT / 2 - 1, canvasWidth, 2)
+      context.fillRect(0, OVERVIEW_HEIGHT / 2 - 1, overviewWidth, 2)
       return
     }
 
-    if (showGrid && track.bpm && track.bpm > 0 && total > 0) {
-      const beat = 60 / track.bpm
-      const offset = track.beatOffset ?? 0
-      const limit = Math.min(4000, Math.ceil(total / beat) + 2)
-      for (let index = 0; index < limit; index += 1) {
-        const position = offset + index * beat
-        if (position > total) break
-        const x = (position / total) * canvasWidth
-        context.fillStyle =
-          index % 4 === 0 ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.05)'
-        context.fillRect(Math.round(x), 0, 1, WAVE_HEIGHT)
-      }
-    }
-
-    const bars = Math.max(80, Math.min(380, Math.floor(canvasWidth / 3)))
-    const middle = WAVE_HEIGHT / 2
-    const gradient = context.createLinearGradient(0, 0, canvasWidth, 0)
-    gradient.addColorStop(0, '#ff9a4d')
-    gradient.addColorStop(0.55, '#ff7a3d')
-    gradient.addColorStop(1, '#ff3d6e')
-    const barWidth = Math.max(1, canvasWidth / bars - 1)
+    const bars = Math.max(80, Math.min(600, Math.floor(overviewWidth / 2)))
+    const middle = OVERVIEW_HEIGHT / 2
+    const barWidth = Math.max(1, overviewWidth / bars - 0.5)
 
     for (let bar = 0; bar < bars; bar += 1) {
       const from = Math.floor((bar * peaks.length) / bars)
@@ -315,27 +529,18 @@ export default function TrackDetail({
         if (peak > value) value = peak
       }
 
-      const height = Math.max(1, (value / 255) * (WAVE_HEIGHT * 0.92))
-      context.globalAlpha = 0.45 + 0.55 * (value / 255)
-      context.fillStyle = gradient
-      context.fillRect((bar / bars) * canvasWidth, middle - height / 2, barWidth, height)
+      const height = Math.max(1, (value / 255) * (OVERVIEW_HEIGHT * 0.96))
+      const x = (bar / bars) * overviewWidth
+      context.globalAlpha = 0.65 + 0.35 * (value / 255)
+      context.fillStyle = '#2f66ff'
+      context.fillRect(x, middle - height / 2, barWidth, height)
+      const core = height * 0.6
+      context.fillStyle = '#ff6a2b'
+      context.fillRect(x, middle - core / 2, barWidth, core)
     }
 
     context.globalAlpha = 1
-
-    for (const cue of detail.cuePoints) {
-      if (total <= 0) continue
-      const x = clamp(cue.position / total, 0, 1) * canvasWidth
-      context.fillStyle = cue.color ?? CUE_COLORS[0] ?? '#ff7a3d'
-      context.fillRect(Math.round(x), 0, 2, WAVE_HEIGHT)
-      context.beginPath()
-      context.moveTo(x - 4, 0)
-      context.lineTo(x + 4, 0)
-      context.lineTo(x, 6)
-      context.closePath()
-      context.fill()
-    }
-  }, [canvasWidth, detail, mediaDuration, showGrid])
+  }, [overviewWidth, detail])
 
   const seekTo = useCallback((seconds: number): void => {
     const audio = audioRef.current
@@ -346,17 +551,326 @@ export default function TrackDetail({
     setTime(target)
   }, [])
 
-  const handleWaveClick = useCallback(
+  const waveSeconds = WINDOW_SECONDS / zoom
+
+  useEffect(() => {
+    volumeRef.current = volume
+  }, [volume])
+
+  // Decode the track once so scratching can play smooth varispeed audio.
+  useEffect(() => {
+    let cancelled = false
+    scrubDataRef.current = null
+    const AudioCtor = window.AudioContext
+    if (!AudioCtor) return
+
+    const context = audioContextRef.current ?? new AudioCtor()
+    audioContextRef.current = context
+
+    const load = async (): Promise<void> => {
+      try {
+        const response = await fetch(`setforge-media://audio/${trackId}`)
+        if (!response.ok) return
+        const bytes = await response.arrayBuffer()
+        // Avoid decoding huge files (long mixes) just for scratching.
+        if (bytes.byteLength > 100 * 1024 * 1024) return
+        const buffer = await context.decodeAudioData(bytes)
+        if (buffer.duration > 10 * 60) return
+        if (!cancelled) scrubDataRef.current = { trackId, buffer, reversed: null }
+      } catch {
+        // If decoding fails the scratch stays silent; normal playback still works.
+      }
+    }
+
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [trackId])
+
+  // Release audio memory when the player closes or the track changes.
+  useEffect(() => {
+    return () => {
+      grainSourcesRef.current.forEach((source) => {
+        try {
+          source.stop()
+        } catch {
+          // Already stopped.
+        }
+      })
+      grainSourcesRef.current.clear()
+      scrubDataRef.current = null
+      const context = audioContextRef.current
+      audioContextRef.current = null
+      if (context && context.state !== 'closed') void context.close()
+    }
+  }, [])
+
+  // Granular varispeed: overlapping grains follow the pointer like a turntable.
+  const playScratchGrain = useCallback((position: number, speed: number): void => {
+    const context = audioContextRef.current
+    const data = scrubDataRef.current
+    if (!context || !data || context.state === 'closed') return
+
+    const now = performance.now()
+    if (now - lastGrainAtRef.current < 38) return
+    lastGrainAtRef.current = now
+
+    const backward = speed < 0
+    if (backward && !data.reversed) {
+      data.reversed = reverseAudioBuffer(context, data.buffer)
+    }
+    const buffer = backward ? data.reversed : data.buffer
+    if (!buffer) return
+
+    // Pitch follows drag speed, so slow moves sound slow and flicks sound fast.
+    const rate = clamp(0.42 + Math.sqrt(Math.abs(speed)) * 0.32, 0.42, 2.1)
+    const grainSeconds = 0.16
+    const offset = clamp(
+      backward ? data.buffer.duration - position : position,
+      0,
+      Math.max(0, data.buffer.duration - 0.02)
+    )
+
+    const source = context.createBufferSource()
+    source.buffer = buffer
+    source.playbackRate.value = rate
+
+    const gain = context.createGain()
+    const start = context.currentTime + 0.008
+    const fade = 0.025
+    // ~3 grains overlap, so scale down to avoid clipping.
+    const level = volumeRef.current * 0.26
+    gain.gain.setValueAtTime(0, start)
+    gain.gain.linearRampToValueAtTime(level, start + fade)
+    gain.gain.setValueAtTime(level, start + grainSeconds - fade)
+    gain.gain.linearRampToValueAtTime(0, start + grainSeconds)
+
+    source.connect(gain)
+    gain.connect(context.destination)
+    grainSourcesRef.current.add(source)
+    source.onended = () => {
+      grainSourcesRef.current.delete(source)
+      try {
+        gain.disconnect()
+      } catch {
+        // Already disconnected.
+      }
+    }
+    source.start(start, offset, grainSeconds * rate + 0.02)
+  }, [])
+
+  const seekFromPointer = useCallback(
+    (clientX: number): void => {
+      const element = waveViewportRef.current
+      if (!element) return
+      const rect = element.getBoundingClientRect()
+      if (rect.width <= 0) return
+      const ratio = clamp((clientX - rect.left) / rect.width, 0, 1)
+      seekTo(time + (ratio - 0.5) * waveSeconds)
+    },
+    [seekTo, time, waveSeconds]
+  )
+
+  const handleWavePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>): void => {
+      if (event.button !== 0) return
+      const element = waveViewportRef.current
+      if (!element) return
+      event.preventDefault()
+      element.setPointerCapture(event.pointerId)
+      const audio = audioRef.current
+      const scratch = scratchRef.current
+      scratch.active = true
+      scratch.wasPlaying = Boolean(audio && !audio.paused)
+      scrubSpeedRef.current = 0
+      scrubTargetRef.current = time
+      lastGrainAtRef.current = 0
+      // Pause real playback while scratching so only the scrub sound is heard.
+      if (audio && !audio.paused) audio.pause()
+      const context = audioContextRef.current
+      if (context && context.state === 'suspended') void context.resume()
+      dragRef.current = {
+        startX: event.clientX,
+        startTime: time,
+        moved: false,
+        lastX: event.clientX,
+        lastAt: performance.now()
+      }
+      setDragging(true)
+    },
+    [time]
+  )
+
+  const handleWavePointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>): void => {
+      const drag = dragRef.current
+      const element = waveViewportRef.current
+      if (!drag || !element) return
+      const rect = element.getBoundingClientRect()
+      if (rect.width <= 0) return
+      const delta = event.clientX - drag.startX
+      if (Math.abs(delta) > 2) drag.moved = true
+
+      const now = performance.now()
+      const stepX = event.clientX - drag.lastX
+      const stepMs = Math.max(1, now - drag.lastAt)
+      drag.lastX = event.clientX
+      drag.lastAt = now
+
+      // Pointer right → earlier in the track; pointer left → later.
+      const target = drag.startTime - (delta / rect.width) * waveSeconds
+      const total = mediaDuration || detail?.track.duration || 0
+      const position = total > 0 ? clamp(target, 0, total) : target
+      // Only move the UI during the scratch; seek the media element on release.
+      scrubTargetRef.current = position
+      setTime(position)
+
+      if (!drag.moved || Math.abs(stepX) < 0.3) return
+      // Record speed in track-seconds per real second, smoothed for stable pitch.
+      const secondsPerPixel = waveSeconds / rect.width
+      const recordSpeed = (-stepX / stepMs) * secondsPerPixel * 1000
+      scrubSpeedRef.current = scrubSpeedRef.current * 0.55 + recordSpeed * 0.45
+      playScratchGrain(position, scrubSpeedRef.current)
+    },
+    [detail, mediaDuration, playScratchGrain, waveSeconds]
+  )
+
+  const handleWavePointerUp = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>): void => {
+      const drag = dragRef.current
+      const element = waveViewportRef.current
+      const scratch = scratchRef.current
+      dragRef.current = null
+      setDragging(false)
+      scratch.active = false
+      scrubSpeedRef.current = 0
+
+      const audio = audioRef.current
+      const wasPlaying = scratch.wasPlaying
+      scratch.wasPlaying = false
+
+      if (element) {
+        if (element.hasPointerCapture(event.pointerId)) {
+          element.releasePointerCapture(event.pointerId)
+        }
+      }
+      if (drag && !drag.moved) {
+        seekFromPointer(event.clientX)
+      } else if (audio && drag) {
+        audio.currentTime = scrubTargetRef.current
+      }
+
+      if (audio) {
+        audio.pause()
+        audio.playbackRate = 1
+        if (wasPlaying) void audio.play().catch(() => undefined)
+      }
+    },
+    [seekFromPointer]
+  )
+
+  const handleOverviewClick = useCallback(
     (event: MouseEvent<HTMLDivElement>): void => {
-      const inner = waveInnerRef.current
-      if (!inner) return
-      const rect = inner.getBoundingClientRect()
+      const element = overviewRef.current
+      if (!element) return
+      const rect = element.getBoundingClientRect()
       if (rect.width <= 0) return
       const ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1)
       seekTo(ratio * duration)
     },
     [duration, seekTo]
   )
+
+  const queueIds = queue ?? []
+  const currentIndex = queueIds.indexOf(trackId)
+
+  const playTrackById = useCallback(
+    (id: string): void => {
+      if (!id || id === trackId) return
+      autoplayRef.current = true
+      pendingAutoplayRef.current = true
+      onSelectTrack?.(id)
+    },
+    [onSelectTrack, trackId]
+  )
+
+  const playNext = useCallback((): void => {
+    if (queueIds.length === 0) {
+      seekTo(duration)
+      return
+    }
+    if (shuffle) {
+      const choices = queueIds.filter((id) => id !== trackId)
+      const pool = choices.length > 0 ? choices : queueIds
+      const pick = pool[Math.floor(Math.random() * pool.length)]
+      if (pick) playTrackById(pick)
+      return
+    }
+    const next = currentIndex >= 0 ? queueIds[currentIndex + 1] : queueIds[0]
+    if (next) playTrackById(next)
+  }, [currentIndex, duration, playTrackById, queueIds, seekTo, shuffle, trackId])
+
+  const playPrev = useCallback((): void => {
+    if (time > 3) {
+      seekTo(0)
+      return
+    }
+    if (queueIds.length === 0) {
+      seekTo(0)
+      return
+    }
+    if (shuffle) {
+      const choices = queueIds.filter((id) => id !== trackId)
+      const pool = choices.length > 0 ? choices : queueIds
+      const pick = pool[Math.floor(Math.random() * pool.length)]
+      if (pick) playTrackById(pick)
+      return
+    }
+    const prev = currentIndex > 0 ? queueIds[currentIndex - 1] : queueIds[0]
+    if (prev) playTrackById(prev)
+  }, [currentIndex, playTrackById, queueIds, seekTo, shuffle, time, trackId])
+
+  useEffect(() => {
+    window.localStorage.setItem('setforge.playerShuffle', shuffle ? '1' : '0')
+  }, [shuffle])
+
+  const tryAutoplay = useCallback((): void => {
+    if (!pendingAutoplayRef.current) return
+    const audio = audioRef.current
+    if (!audio) return
+    // Wait until the browser has enough data.
+    if (audio.readyState < 2) return
+    // Never start the previous track: right after `ended` the element can
+    // still report the old source (and a full readyState) for a moment
+    // before React swaps `src` for the next track.
+    let sourcePath = ''
+    try {
+      sourcePath = new URL(audio.currentSrc || audio.src).pathname
+    } catch {
+      sourcePath = ''
+    }
+    if (sourcePath !== `/${trackId}`) return
+    pendingAutoplayRef.current = false
+    void audio.play().catch(() => {
+      // Autoplay can be blocked; user can press play.
+      pendingAutoplayRef.current = false
+    })
+  }, [trackId])
+
+  useEffect(() => {
+    if (autoPlayNonce > 0) {
+      autoplayRef.current = true
+      pendingAutoplayRef.current = true
+    }
+  }, [autoPlayNonce, trackId])
+
+  useEffect(() => {
+    if (!detail || !autoplayRef.current) return
+    autoplayRef.current = false
+    // Try now; if not ready yet, onCanPlay/onLoadedMetadata will retry.
+    tryAutoplay()
+  }, [detail, trackId, autoPlayNonce, tryAutoplay])
 
   const togglePlayback = useCallback(async (): Promise<void> => {
     const audio = audioRef.current
@@ -365,22 +879,85 @@ export default function TrackDetail({
     if (audio.paused) {
       try {
         await audio.play()
-        setPlaying(true)
       } catch {
-        onError('No se pudo reproducir este archivo.')
+        const current = detail?.track
+        if (current && !current.filePath && current.driveFileId) {
+          onError('No se pudo reproducir este track de la nube. Vuelve a iniciar sesión con Google para reconectar Drive.')
+        } else {
+          onError('No se pudo reproducir este archivo.')
+        }
       }
     } else {
       audio.pause()
-      setPlaying(false)
     }
-  }, [onError])
+  }, [detail, onError])
+
+  const applyBeatgrid = useCallback((patch: { bpm?: number | null; beatOffset?: number | null }) => {
+    setDetail((prev) => {
+      if (!prev) return prev
+      return {
+        ...prev,
+        track: {
+          ...prev.track,
+          ...(patch.bpm !== undefined ? { bpm: patch.bpm ?? undefined } : {}),
+          ...(patch.beatOffset !== undefined ? { beatOffset: patch.beatOffset ?? undefined } : {})
+        }
+      }
+    })
+    void window.api.library.updateTrackBeatgrid(trackId, patch).then(() => {
+      onChanged()
+    }).catch((error) => {
+      onError(error instanceof Error ? error.message : 'No se pudo actualizar la rejilla.')
+    })
+  }, [onChanged, onError, trackId])
+
+  const nudgeGrid = useCallback((deltaSeconds: number) => {
+    const bpm = detail?.track.bpm
+    if (!bpm || bpm <= 0) return
+    const beat = 60 / bpm
+    const current = detail?.track.beatOffset ?? 0
+    // keep offset in a sane range around 0..beat
+    let next = current + deltaSeconds
+    while (next > beat) next -= beat
+    while (next < -beat) next += beat
+    applyBeatgrid({ beatOffset: next })
+  }, [applyBeatgrid, detail?.track.beatOffset, detail?.track.bpm])
+
+  const stretchGrid = useCallback((factor: number) => {
+    const bpm = detail?.track.bpm
+    if (!bpm || bpm <= 0) return
+    const next = clamp(bpm * factor, 20, 400)
+    applyBeatgrid({ bpm: Number(next.toFixed(3)) })
+  }, [applyBeatgrid, detail?.track.bpm])
+
+  const setGridToCurrent = useCallback(() => {
+    const bpm = detail?.track.bpm
+    if (!bpm || bpm <= 0) {
+      onError('Analiza el track o define un BPM antes de ajustar la rejilla.')
+      return
+    }
+    const beat = 60 / bpm
+    const current = audioRef.current?.currentTime ?? time
+    // set offset so that a beat lands on current time
+    const offset = ((current % beat) + beat) % beat
+    applyBeatgrid({ beatOffset: offset })
+  }, [applyBeatgrid, detail?.track.bpm, onError, time])
 
   const addCue = useCallback(async (): Promise<void> => {
     if (!detail || addingCue) return
 
     setAddingCue(true)
     try {
-      const position = audioRef.current?.currentTime ?? 0
+      let position = audioRef.current?.currentTime ?? 0
+      const settings = loadSettings()
+      if (settings.quantizeCues && detail.track.bpm && detail.track.bpm > 0) {
+        const beat = 60 / detail.track.bpm
+        const offset = detail.track.beatOffset ?? 0
+        if (position >= offset) {
+          position = offset + Math.round((position - offset) / beat) * beat
+        }
+        position = Math.max(0, position)
+      }
       const color = CUE_COLORS[detail.cuePoints.length % CUE_COLORS.length] ?? '#ff7a3d'
       const cue = await window.api.library.addCuePoint(
         detail.track.id,
@@ -433,8 +1010,107 @@ export default function TrackDetail({
     }
   }, [analyzing, detail, load, onChanged, onError])
 
+  useEffect(() => {
+    setMemoryPoints([])
+    setLoops([])
+    setLoopDraftStart(null)
+    setActiveLoopIndex(null)
+  }, [trackId])
+
+  useEffect(() => {
+    if (activeLoopIndex == null) return
+    const loop = loops[activeLoopIndex]
+    if (!loop) return
+    const audio = audioRef.current
+    if (!audio) return
+    if (audio.currentTime >= loop.end) {
+      audio.currentTime = loop.start
+      setTime(loop.start)
+    }
+  }, [time, activeLoopIndex, loops])
+
   const track = detail?.track
   const beatSeconds = track?.bpm && track.bpm > 0 ? 60 / track.bpm : 0.5
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return
+
+      if (event.metaKey || event.ctrlKey) {
+        const key = event.key.toLowerCase()
+        if (key >= '1' && key <= '8') {
+          event.preventDefault()
+          const index = Number(key) - 1 + cueBank
+          const cue = detail?.cuePoints[index]
+          if (cue) void removeCue(cue)
+          return
+        }
+        if (key === '+' || key === '=' || key === 'add') {
+          event.preventDefault()
+          setZoom((value) => Math.min(6, value + 1))
+          return
+        }
+        if (key === '-' || key === 'subtract' || key === '_') {
+          event.preventDefault()
+          setZoom((value) => Math.max(1, value - 1))
+          return
+        }
+        return
+      }
+
+      if (event.code === 'Space') {
+        if (tag === 'button' || tag === 'a' || tag === 'input' || tag === 'textarea' || tag === 'select') return
+        event.preventDefault()
+        void togglePlayback()
+        return
+      }
+
+      if (event.key >= '1' && event.key <= '8') {
+        event.preventDefault()
+        const index = Number(event.key) - 1 + cueBank
+        const cue = detail?.cuePoints[index]
+        if (cue) {
+          seekTo(cue.position)
+        } else {
+          void addCue()
+        }
+        return
+      }
+
+      if (event.key.toLowerCase() === 'r') {
+        event.preventDefault()
+        if (!detail) return
+        const next = (detail.track.rating ?? 0) === 1 ? 0 : 1
+        void window.api.library
+          .updateTrackMeta(detail.track.id, { rating: next })
+          .then(() => {
+            setDetail((current) =>
+              current ? { ...current, track: { ...current.track, rating: next } } : current
+            )
+            onChanged()
+          })
+          .catch((error) => {
+            onError(error instanceof Error ? error.message : 'No se pudo actualizar el rating.')
+          })
+        return
+      }
+
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        seekTo(Math.max(0, (audioRef.current?.currentTime ?? time) - beatSeconds))
+        return
+      }
+      if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        seekTo(Math.min(duration, (audioRef.current?.currentTime ?? time) + beatSeconds))
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [addCue, beatSeconds, cueBank, detail, duration, onChanged, onError, removeCue, seekTo, time, togglePlayback])
 
   if (loading && !track) {
     return (
@@ -453,314 +1129,575 @@ export default function TrackDetail({
     )
   }
 
-  return (
-    <section
-      className={`player${showCues ? '' : ' no-cues'}`}
-      aria-label="Reproductor"
-    >
-      <div className="player-main">
-        <header className="player-head">
-          <div className="player-identity">
-            <Artwork track={track} />
-            <div className="player-copy">
-              <h3 title={track.title}>{track.title}</h3>
-              <p>{track.artist}</p>
-              <span>{[track.album, track.year].filter(Boolean).join(' · ') || 'Sin álbum'}</span>
-              <div className="player-stars" aria-label={`Rating ${track.rating ?? 0} de 5`}>
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <span key={star} className={star <= (track.rating ?? 0) ? 'on' : undefined}>
-                    ★
-                  </span>
-                ))}
-              </div>
-            </div>
+  const renderCueSlots = (mode: 'horizontal' | 'grid' | 'vertical'): ReactNode => (
+    <div className={`player-cue-slots ${mode}`}>
+      {Array.from({ length: 8 }, (_, i) => {
+        const index = cueBank + i
+        const cue = detail?.cuePoints[index]
+        const color = cue?.color ?? CUE_COLORS[index % CUE_COLORS.length]
+        return cue ? (
+          <button
+            key={cue.id}
+            type="button"
+            className="cue-slot filled"
+            style={{ borderColor: color }}
+            onClick={() => seekTo(cue.position)}
+            onContextMenu={(e) => { e.preventDefault(); void removeCue(cue) }}
+            title={`${cue.label ?? `Cue ${index + 1}`} - ${formatDuration(cue.position)} (clic derecho para borrar)`}
+          >
+            <span className="cue-slot-num" style={{ color }}>{index + 1}</span>
+            <span className="cue-slot-label">{cue.label ?? formatDuration(cue.position)}</span>
+          </button>
+        ) : (
+          <button
+            key={`empty-${index}`}
+            type="button"
+            className="cue-slot empty"
+            disabled={addingCue}
+            onClick={() => void addCue()}
+            title={`Añadir cue ${index + 1}`}
+          >
+            <span className="cue-slot-plus">+</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+
+  const renderBankSwitch = (stacked: boolean): ReactNode => (
+    <div className={`cue-bank-switch${stacked ? ' stacked' : ''}`}>
+      <button type="button" className={cueBank === 0 ? 'active' : undefined} onClick={() => setCueBank(0)}>1-8</button>
+      <button type="button" className={cueBank === 8 ? 'active' : undefined} onClick={() => setCueBank(8)}>9-16</button>
+    </div>
+  )
+
+  const renderTabs = (): ReactNode => (
+    <div className="player-tabs" role="tablist">
+      {(['cues', 'memory', 'loops'] as PlayerTab[]).map((item) => (
+        <button
+          key={item}
+          type="button"
+          role="tab"
+          aria-selected={tab === item}
+          className={tab === item ? 'active' : undefined}
+          onClick={() => setTab(item)}
+        >
+          {item.toUpperCase()}
+        </button>
+      ))}
+    </div>
+  )
+
+  const addMemoryPoint = (): void => {
+    const t = audioRef.current?.currentTime ?? time
+    setMemoryPoints((prev) => [...prev, t].sort((a, b) => a - b))
+  }
+
+  const setLoopIn = (): void => {
+    const t = audioRef.current?.currentTime ?? time
+    setLoopDraftStart(t)
+  }
+
+  const setLoopOut = (): void => {
+    const t = audioRef.current?.currentTime ?? time
+    const start = loopDraftStart ?? t
+    const end = t
+    const a = Math.min(start, end)
+    const b = Math.max(start, end)
+    if (b - a < 0.05) return
+    const name = `Loop ${loops.length + 1}`
+    setLoops((prev) => [...prev, { id: `${Date.now()}-${Math.random()}`, start: a, end: b, name }])
+    setActiveLoopIndex(loops.length)
+    setLoopDraftStart(null)
+  }
+
+  const cuesPanel = (
+    <aside className="player-cues-panel" aria-label="Cues, memory y loops">
+      {renderTabs()}
+      {tab === 'cues' ? (
+        <>
+          <div className="cue-bank-inline">{renderBankSwitch(false)}</div>
+          {renderCueSlots(layout === 'player1' ? 'grid' : 'vertical')}
+        </>
+      ) : tab === 'memory' ? (
+        <div className="player-cue-list">
+          <div className="player-memory-actions">
+            <button type="button" className="btn btn-ghost btn-small" onClick={addMemoryPoint}>+ Memory</button>
           </div>
-
-          <div className="player-meta">
-            <div className="player-meta-box">
-              <strong>{formatBpm(track.bpm)}</strong>
-              <span>BPM</span>
+          {memoryPoints.length === 0 ? (
+            <p className="player-cue-empty">Aún no hay memory points en este track.</p>
+          ) : memoryPoints.map((p, i) => (
+            <div key={`${p}-${i}`} className="player-memory-row">
+              <button type="button" className="cue-slot filled" style={{ borderColor: '#7c6bff' }} onClick={() => seekTo(p)}>
+                <span className="cue-slot-num" style={{ color: '#7c6bff' }}>{i + 1}</span>
+                <span className="cue-slot-label">{formatDuration(p)}</span>
+              </button>
+              <button type="button" className="player-grid-action" onClick={() => setMemoryPoints((prev) => prev.filter((_, idx) => idx !== i))}>✕</button>
             </div>
-            <div className="player-meta-box key">
-              <strong>{track.camelotKey ?? track.musicalKey ?? '—'}</strong>
-              <span>KEY</span>
-            </div>
-            <button
-              className="player-layout"
-              type="button"
-              onClick={() => setShowCues((value) => !value)}
-            >
-              Layout <span>▾</span>
-            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="player-cue-list">
+          <div className="player-memory-actions">
+            <button type="button" className="btn btn-ghost btn-small" onClick={setLoopIn}>IN</button>
+            <button type="button" className="btn btn-ghost btn-small" onClick={setLoopOut}>OUT</button>
+            <button type="button" className={`btn btn-ghost btn-small ${activeLoopIndex != null ? 'active' : ''}`} onClick={() => setActiveLoopIndex((v) => (v == null ? (loops.length ? 0 : null) : null))}>{activeLoopIndex != null ? 'LOOP ON' : 'LOOP OFF'}</button>
           </div>
+          {loopDraftStart != null && <p className="player-cue-empty">Loop IN: {formatDuration(loopDraftStart)} (marca OUT para guardar)</p>}
+          {loops.length === 0 ? (
+            <p className="player-cue-empty">Aún no hay loops guardados en este track.</p>
+          ) : loops.map((loop, i) => (
+            <div key={loop.id} className="player-memory-row">
+              <button type="button" className={`cue-slot filled ${activeLoopIndex === i ? 'active' : ''}`} style={{ borderColor: activeLoopIndex === i ? '#2ee6a8' : '#38bdf8' }} onClick={() => { setActiveLoopIndex(i); seekTo(loop.start) }}>
+                <span className="cue-slot-num" style={{ color: activeLoopIndex === i ? '#2ee6a8' : '#38bdf8' }}>{i + 1}</span>
+                <span className="cue-slot-label">{loop.name} · {formatDuration(loop.start)} - {formatDuration(loop.end)}</span>
+              </button>
+              <button type="button" className="player-grid-action" onClick={() => {
+                setLoops((prev) => prev.filter((_, idx) => idx !== i))
+                setActiveLoopIndex((prev) => prev === i ? null : prev != null && prev > i ? prev - 1 : prev)
+              }}>✕</button>
+            </div>
+          ))}
+        </div>
+      )}
+    </aside>
+  )
 
+  const waveZone = (
+    <div className="player-wave-zone">
+      <div className="player-overview-row">
+        <div className="player-grid-controls">
           <button
-            className="player-close"
+            className={`player-grid${showGridControls ? ' active' : ''}`}
             type="button"
-            onClick={onClose}
-            aria-label="Cerrar reproductor"
+            onClick={() => setShowGridControls((value) => !value)}
+            title={showGridControls ? 'Ocultar controles de rejilla' : 'Mostrar controles de rejilla'}
           >
-            <Icon name="close" size={15} />
+            {showGridControls ? 'HIDE' : 'GRID'}
           </button>
-        </header>
-
-        <div className="player-transport">
-          <button
-            className="transport-play"
-            type="button"
-            onClick={() => void togglePlayback()}
-            aria-label={playing ? 'Pausar' : 'Reproducir'}
-          >
-            <Icon name={playing ? 'pause' : 'play'} size={15} />
-          </button>
-          <button
-            className="transport-btn"
-            type="button"
-            title="Reiniciar"
-            onClick={() => seekTo(0)}
-          >
-            <Icon name="prev" />
-          </button>
-          <button
-            className="transport-btn"
-            type="button"
-            title="Ir al final"
-            onClick={() => seekTo(duration)}
-          >
-            <Icon name="next" />
-          </button>
-          <button
-            className={`transport-btn${shuffle ? ' active' : ''}`}
-            type="button"
-            title="Shuffle"
-            aria-pressed={shuffle}
-            onClick={() => setShuffle((value) => !value)}
-          >
-            <Icon name="shuffle" />
-          </button>
-
-          <span className="transport-sep" />
-
-          <button
-            className="transport-btn"
-            type="button"
-            title="Retroceder 4 beats"
-            onClick={() => seekTo(time - beatSeconds * 4)}
-          >
-            <Icon name="back" />
-          </button>
-          <span className="transport-beat">4</span>
-          <button
-            className="transport-btn"
-            type="button"
-            title="Avanzar 4 beats"
-            onClick={() => seekTo(time + beatSeconds * 4)}
-          >
-            <Icon name="forward" />
-          </button>
-
-          <span className="transport-sep" />
-
-          <button
-            className={`transport-btn${showInfo ? ' active' : ''}`}
-            type="button"
-            title="Información del track"
-            onClick={() => setShowInfo((value) => !value)}
-          >
-            <Icon name="info" />
-          </button>
-          <button
-            className="transport-btn"
-            type="button"
-            title="Mostrar en la carpeta"
-            onClick={() => void window.api.library.revealTrack(track.id)}
-          >
-            <Icon name="folder" />
-          </button>
-          <button
-            className="transport-btn"
-            type="button"
-            title={track.analyzedAt ? 'Reanalizar' : 'Analizar'}
-            onClick={() => void analyze()}
-            disabled={analyzing}
-          >
-            <Icon name="spark" />
-          </button>
-
-          <label className="player-volume" title="Volumen">
-            <Icon name="volume" size={14} />
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={volume}
-              onChange={(event) => setVolume(Number(event.target.value))}
-              aria-label="Volumen"
-            />
-          </label>
+          {showGridControls && (
+            <div className="player-grid-actions">
+              <button type="button" className="player-grid-action" title="Estirar rejilla (más ancha)" onClick={() => stretchGrid(0.995)}>{'< || >'}</button>
+              <button type="button" className="player-grid-action" title="Comprimir rejilla (más estrecha)" onClick={() => stretchGrid(1.005)}>{'>||<'}</button>
+              <button type="button" className="player-grid-action" title="Mover rejilla hacia atrás" onClick={() => nudgeGrid(-0.005)}>{'<||'}</button>
+              <button type="button" className="player-grid-action" title="Mover rejilla hacia adelante" onClick={() => nudgeGrid(0.005)}>{'||>'}</button>
+              <button type="button" className="player-grid-action player-grid-action-set" title="Establecer inicio de rejilla en la posición actual" onClick={setGridToCurrent}>SET</button>
+              <button type="button" className="player-grid-action" title="Duplicar rejilla (x2)" onClick={() => stretchGrid(2)}>X2</button>
+              <button type="button" className="player-grid-action" title="Reducir rejilla a la mitad (1/2)" onClick={() => stretchGrid(0.5)}>1/2</button>
+            </div>
+          )}
         </div>
 
-        {showInfo ? (
-          <div className="player-info">
-            <span>
-              <em>Género</em> {track.genre ?? '—'}
-            </span>
-            <span>
-              <em>Energía</em> {formatEnergy(track.energy)}
-            </span>
-            <span>
-              <em>Duración</em> {formatDuration(track.duration)}
-            </span>
-            <span className="player-info-file" title={track.filePath}>
-              {track.filePath.split('/').pop()}
-            </span>
-          </div>
-        ) : null}
-
-        <div className="player-wave-row">
-          <button
-            className={`player-grid${showGrid ? ' active' : ''}`}
-            type="button"
-            onClick={() => setShowGrid((value) => !value)}
-            title="Mostrar u ocultar la rejilla"
-          >
-            GRID
-          </button>
-
-          <div
-            className="wave player-wave"
-            ref={waveRef}
-            role="slider"
-            tabIndex={0}
-            aria-label="Posición del track"
-            aria-valuemin={0}
-            aria-valuemax={Math.round(duration)}
-            aria-valuenow={Math.round(time)}
-            onClick={handleWaveClick}
-            onKeyDown={(event) => {
-              if (event.key === 'ArrowLeft') seekTo(time - 5)
-              if (event.key === 'ArrowRight') seekTo(time + 5)
-            }}
-          >
-            <div className="wave-inner" ref={waveInnerRef} style={{ width: `${zoom * 100}%` }}>
-              <canvas ref={canvasRef} className="wave-canvas" />
-              <div className="wave-playhead" ref={playheadRef} />
-            </div>
-            {!track.waveform?.length ? (
-              <span className="wave-empty">Analiza el track para generar la waveform</span>
-            ) : null}
-          </div>
-
-          <div className="player-zoom">
-            <button
-              type="button"
-              aria-label="Alejar"
-              onClick={() => setZoom((value) => Math.max(1, value - 1))}
-            >
-              −
-            </button>
-            <button
-              type="button"
-              aria-label="Acercar"
-              onClick={() => setZoom((value) => Math.min(6, value + 1))}
-            >
-              +
-            </button>
-          </div>
+        <div
+          className="player-overview"
+          ref={overviewRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="Vista general del track"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration)}
+          aria-valuenow={Math.round(time)}
+          onClick={handleOverviewClick}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowLeft') seekTo(time - 5)
+            if (event.key === 'ArrowRight') seekTo(time + 5)
+          }}
+        >
+          <canvas ref={overviewCanvasRef} className="player-overview-canvas" />
+          <div className="player-overview-playhead" ref={overviewPlayheadRef} />
         </div>
 
-        <div className="player-time">
-          <span>{formatDuration(time)}</span>
-          <span>{formatDuration(duration)}</span>
+        <div className="player-zoom">
+          <button
+            type="button"
+            aria-label="Alejar"
+            onClick={() => setZoom((value) => Math.max(1, value - 1))}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            aria-label="Acercar"
+            onClick={() => setZoom((value) => Math.min(6, value + 1))}
+          >
+            +
+          </button>
         </div>
       </div>
 
-      {showCues ? (
-        <aside className="player-cues" aria-label="Cues y loops">
-          <div className="player-tabs" role="tablist">
+        <div
+          className={`wave player-wave${dragging ? ' dragging' : ''}`}
+          ref={waveViewportRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="Posición del track"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration)}
+          aria-valuenow={Math.round(time)}
+          onPointerDown={handleWavePointerDown}
+          onPointerMove={handleWavePointerMove}
+          onPointerUp={handleWavePointerUp}
+          onPointerCancel={handleWavePointerUp}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowLeft') seekTo(time - 5)
+            if (event.key === 'ArrowRight') seekTo(time + 5)
+          }}
+        >
+          <canvas ref={canvasRef} className="wave-canvas" />
+          <div className="wave-playhead" />
+          {!track.waveform?.length ? (
+            <span className="wave-empty">Analiza el track para generar la waveform</span>
+          ) : null}
+        </div>
+
+      <div className="player-time">
+        <span>{formatDuration(time)}</span>
+        <span>{formatDuration(duration)}</span>
+      </div>
+    </div>
+  )
+
+  const topBlock = (
+    <div className="player-top">
+      <header className="player-head">
+        <div className="player-identity">
+          <Artwork track={track} />
+          <div className="player-copy">
+            <h3 title={track.title}>{track.title}</h3>
+            <p>{track.artist}</p>
+          </div>
+        </div>
+
+        <div className="player-meta">
+          <div className="player-stars" aria-label={`Rating ${track.rating ?? 0} de 5`}>
+            {[1, 2, 3, 4, 5].map((star) => (
+              <span key={star} className={star <= (track.rating ?? 0) ? 'on' : undefined}>
+                ★
+              </span>
+            ))}
+          </div>
+          <div className="player-meta-box">
+            <strong>{formatBpm(track.bpm)}</strong>
+            <span>BPM</span>
+          </div>
+          <div className="player-meta-box key">
+            <strong>{formatTrackKey(track)}</strong>
+            <span>KEY</span>
+          </div>
+          <div className="player-layout-wrap" onClick={(e) => e.stopPropagation()}>
+            <button
+              className="player-layout"
+              type="button"
+              onClick={() => setLayoutMenuOpen((v) => !v)}
+            >
+              <span className="player-layout-caret">▾</span> Layout
+            </button>
+            {layoutMenuOpen ? (
+              <div className="player-layout-menu">
+                {([
+                  ['default', 'Default'],
+                  ['player1', 'Player 1'],
+                  ['player2', 'Player 2'],
+                  ['simple', 'Simple']
+                ] as Array<[PlayerLayout, string]>).map(([id, label]) => (
+                  <button key={id} type="button" className={layout === id ? 'active' : undefined}
+                    onClick={() => { setLayout(id); setLayoutMenuOpen(false) }}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      <div className="player-transport">
+        <button
+          className="transport-play"
+          type="button"
+          onClick={() => void togglePlayback()}
+          aria-label={playing ? 'Pausar' : 'Reproducir'}
+        >
+          <Icon name={playing ? 'pause' : 'play'} size={17} />
+        </button>
+        <button
+          className="transport-btn"
+          type="button"
+          title="Anterior"
+          onClick={playPrev}
+        >
+          <Icon name="prev" />
+        </button>
+        <button
+          className="transport-btn"
+          type="button"
+          title="Siguiente"
+          onClick={playNext}
+        >
+          <Icon name="next" />
+        </button>
+        <button
+          className={`transport-btn${shuffle ? ' active' : ''}`}
+          type="button"
+          title="Shuffle"
+          aria-pressed={shuffle}
+          onClick={() => setShuffle((value) => !value)}
+        >
+          <Icon name="shuffle" />
+        </button>
+
+        <span className="transport-sep" />
+
+        <button
+          className="transport-btn"
+          type="button"
+          title={`Retroceder ${jumpSize} beats`}
+          onClick={() => seekTo(time - beatSeconds * jumpSize)}
+        >
+          <Icon name="back" />
+        </button>
+        <button
+          className="transport-beat transport-beat-btn"
+          type="button"
+          title="Cambiar tamaño de salto (4/8/16/32/64)"
+          onClick={() => setJumpSize((v) => {
+            const steps = [4, 8, 16, 32, 64]
+            const i = steps.indexOf(v)
+            return steps[(i + 1) % steps.length]
+          })}
+        >
+          {jumpSize}
+        </button>
+        <button
+          className="transport-btn"
+          type="button"
+          title={`Avanzar ${jumpSize} beats`}
+          onClick={() => seekTo(time + beatSeconds * jumpSize)}
+        >
+          <Icon name="forward" />
+        </button>
+
+        <span className="transport-sep" />
+
+        <button
+          className={`transport-btn${showInfo ? ' active' : ''}`}
+          type="button"
+          title="Información del track"
+          onClick={() => setShowInfo((value) => !value)}
+        >
+          <Icon name="info" />
+        </button>
+        <button
+          className="transport-btn"
+          type="button"
+          title="Mostrar en la carpeta"
+          onClick={() => void window.api.library.revealTrack(track.id)}
+        >
+          <Icon name="folder" />
+        </button>
+        <button
+          className="transport-btn"
+          type="button"
+          title={track.analyzedAt ? 'Reanalizar' : 'Analizar'}
+          onClick={() => void analyze()}
+          disabled={analyzing}
+        >
+          <Icon name="spark" />
+        </button>
+
+        <label className="player-volume" title="Volumen">
+          <Icon name="volume" size={15} />
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={volume}
+            onChange={(event) => setVolume(Number(event.target.value))}
+            aria-label="Volumen"
+          />
+        </label>
+
+        <button
+          className="player-close"
+          type="button"
+          onClick={onClose}
+          aria-label="Cerrar reproductor"
+          title="Cerrar reproductor"
+        >
+          <Icon name="close" size={15} />
+        </button>
+      </div>
+
+      {showInfo ? (
+        <div className="player-info">
+          <span>
+            <em>Género</em> {track.genre ?? '—'}
+          </span>
+          <span title={track.album ?? undefined}>
+            <em>Álbum</em> {track.album ?? '—'}
+          </span>
+          {track.year ? (
+            <span>
+              <em>Año</em> {track.year}
+            </span>
+          ) : null}
+          {track.label ? (
+            <span>
+              <em>Sello</em> {track.label}
+            </span>
+          ) : null}
+          {track.comment ? (
+            <span title={track.comment}>
+              <em>Comentarios</em> {track.comment}
+            </span>
+          ) : null}
+          <span>
+            <em>Energía</em> {formatEnergy(track.energy)}
+          </span>
+          <span>
+            <em>Duración</em> {formatDuration(track.duration)}
+          </span>
+          <span className="player-info-file" title={track.filePath ?? undefined}>
+            {track.filePath ? track.filePath.split('/').pop() : 'En la nube'}
+          </span>
+        </div>
+      ) : null}
+    </div>
+  )
+
+  const simpleProgress = (
+    <div className="player-simple">
+      <div className="player-simple-time">
+        <span>{formatDuration(time)}</span>
+        <span>{formatDuration(duration)}</span>
+      </div>
+      <div
+        className="player-simple-progress"
+        role="slider"
+        tabIndex={0}
+        aria-label="Posición del track"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(duration)}
+        aria-valuenow={Math.round(time)}
+        onClick={(e) => {
+          const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect()
+          const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1)
+          seekTo(ratio * duration)
+        }}
+      >
+        <div
+          className="player-simple-progress-fill"
+          style={{ width: `${duration > 0 ? (time / duration) * 100 : 0}%` }}
+        />
+      </div>
+    </div>
+  )
+
+  const cueBar = (
+    <div className="player-cue-bar">
+      <div className="player-cues-menu-wrap" onClick={(e) => e.stopPropagation()}>
+        <button
+          className="player-cues-btn"
+          type="button"
+          onClick={() => setCuesMenuOpen((value) => !value)}
+        >
+          {TAB_LABELS[tab]} <span>▾</span>
+        </button>
+        {cuesMenuOpen ? (
+          <div className="player-cues-menu">
             {(['cues', 'memory', 'loops'] as PlayerTab[]).map((item) => (
               <button
                 key={item}
                 type="button"
-                role="tab"
-                aria-selected={tab === item}
                 className={tab === item ? 'active' : undefined}
-                onClick={() => setTab(item)}
+                onClick={() => { setTab(item); setCuesMenuOpen(false) }}
               >
-                {item === 'cues' ? 'CUES' : item === 'memory' ? 'MEMORY' : 'LOOPS'}
+                {TAB_LABELS[item]}
               </button>
             ))}
           </div>
+        ) : null}
+      </div>
 
-          <div className="player-cue-list">
-            {tab === 'cues' ? (
-              <>
-                {detail?.cuePoints.length === 0 ? (
-                  <p className="player-cue-empty">
-                    Reproduce el track y pulsa + para marcar una entrada.
-                  </p>
-                ) : (
-                  detail?.cuePoints.map((cue, index) => (
-                    <div className="player-cue-row" key={cue.id}>
-                      <button
-                        className="player-cue-jump"
-                        type="button"
-                        onClick={() => seekTo(cue.position)}
-                      >
-                        <span
-                          className="cue-dot"
-                          style={{ background: cue.color ?? CUE_COLORS[index % CUE_COLORS.length] }}
-                        />
-                        <span className="cue-label">{cue.label ?? `Cue ${index + 1}`}</span>
-                        <em>{formatDuration(cue.position)}</em>
-                      </button>
-                      <button
-                        className="player-cue-delete"
-                        type="button"
-                        onClick={() => void removeCue(cue)}
-                        aria-label={`Borrar ${cue.label ?? `cue ${index + 1}`}`}
-                      >
-                        <Icon name="trash" size={13} />
-                      </button>
-                    </div>
-                  ))
-                )}
-                <button
-                  className="player-cue-add"
-                  type="button"
-                  onClick={() => void addCue()}
-                  disabled={addingCue}
-                  title="Añadir cue en la posición actual"
-                >
-                  +
-                </button>
-              </>
-            ) : (
-              <>
-                <p className="player-cue-empty">
-                  {tab === 'memory'
-                    ? 'Aún no hay memory points en este track.'
-                    : 'Aún no hay loops guardados en este track.'}
-                </p>
-                <button className="player-cue-add" type="button" disabled>
-                  +
-                </button>
-              </>
-            )}
+      {tab === 'cues' ? (
+        <>
+          {renderBankSwitch(true)}
+          {renderCueSlots('horizontal')}
+        </>
+      ) : (
+        renderEmptyTab()
+      )}
+    </div>
+  )
+
+  return (
+    <section
+      className={`player layout-${layout}`}
+      aria-label="Reproductor"
+      onClick={() => {
+        if (layoutMenuOpen) setLayoutMenuOpen(false)
+        if (cuesMenuOpen) setCuesMenuOpen(false)
+      }}
+    >
+      {layout === 'player2' ? (
+        <div className="player-split">
+          <div className="player-split-main">
+            {topBlock}
+            <div className="player-stage stage-player2">{waveZone}</div>
           </div>
-        </aside>
-      ) : null}
+          {cuesPanel}
+        </div>
+      ) : (
+        <>
+          {topBlock}
+          {layout === 'simple' ? (
+            simpleProgress
+          ) : (
+            <div className={`player-stage stage-${layout}`}>
+              {layout === 'player1' ? cuesPanel : null}
+              {waveZone}
+            </div>
+          )}
+          {layout === 'default' ? cueBar : null}
+        </>
+      )}
 
       <audio
+        key={track.id}
         ref={audioRef}
         src={`setforge-media://audio/${track.id}`}
         preload="metadata"
         onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
-        onLoadedMetadata={(event) => setMediaDuration(event.currentTarget.duration)}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
+        onLoadedMetadata={(event) => {
+          setMediaDuration(event.currentTarget.duration)
+          tryAutoplay()
+        }}
+        onCanPlay={() => tryAutoplay()}
+        onPlay={() => {
+          if (scratchRef.current.active) return
+          setPlaying(true)
+          if (playCountedRef.current !== trackId) {
+            playCountedRef.current = trackId
+            void window.api.library.incrementPlayCount(trackId).catch(() => undefined)
+          }
+        }}
+        onPause={() => {
+          if (!scratchRef.current.active) setPlaying(false)
+        }}
+        onEnded={() => {
+          setPlaying(false)
+          playNext()
+        }}
+        onError={() => {
+          if (!track.filePath && track.driveFileId) {
+            onError('No se pudo reproducir este track de la nube. Vuelve a iniciar sesión con Google para reconectar Drive.')
+          } else {
+            onError('No se pudo reproducir este archivo.')
+          }
+          setPlaying(false)
+          pendingAutoplayRef.current = false
+        }}
       />
     </section>
   )

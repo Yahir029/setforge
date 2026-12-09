@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DragEvent, ReactNode } from 'react'
+import type { CloudSyncProgress } from '../../shared/ipc'
 
 type StepStatus = 'idle' | 'active' | 'done' | 'skipped' | 'error'
 
@@ -239,6 +240,7 @@ const M3U_IMPORTERS: ImporterDef[] = [
 }))
 
 const ALL_IMPORTERS = [...FULL_IMPORTERS, ...M3U_IMPORTERS]
+const ENABLED_IMPORTERS = new Set(['m3u-0']) // M3U Playlists only (besides Tracks)
 
 function importerHint(def: ImporterDef): string {
   if (def.id.startsWith('m3u-')) return '.m3u / .m3u8'
@@ -305,6 +307,7 @@ interface ImporterCardProps {
   path: string
   toggles: Record<string, boolean>
   running: boolean
+  enabled?: boolean
   onPathChange: (path: string) => void
   onToggle: (key: string) => void
   onStart: (def: ImporterDef, path: string) => void
@@ -316,6 +319,7 @@ function ImporterCard({
   path,
   toggles,
   running,
+  enabled = true,
   onPathChange,
   onToggle,
   onStart,
@@ -419,11 +423,13 @@ function ImporterCard({
         <p className="importer-message">{def.emptyMessage}</p>
       ) : null}
 
+      {!enabled ? <p className="importer-message">Pendiente (aún no disponible).</p> : null}
       <button
         className="btn btn-primary importer-start"
         type="button"
-        disabled={running}
+        disabled={running || !enabled}
         onClick={() => {
+          if (!enabled) return
           if (!path) {
             onNotify('error', 'Selecciona un archivo o carpeta primero.')
             return
@@ -431,7 +437,7 @@ function ImporterCard({
           onStart(def, path)
         }}
       >
-        {def.startLabel}
+        {enabled ? def.startLabel : 'PENDIENTE'}
       </button>
 
       <div
@@ -447,10 +453,15 @@ function ImporterCard({
 
 interface ImportPageProps {
   onNotify: (kind: 'success' | 'error', message: string) => void
-  onImportTracks: () => Promise<boolean>
+  onImportTracks: (options?: { importFoldersAsPlaylists?: boolean }) => Promise<boolean>
+  onRefreshLibrary?: () => Promise<void>
+  onOpenCloudSettings?: () => void
+  cloudConnected?: boolean
+  cloudProgress?: CloudSyncProgress | null
+  importProgress?: { phase: string; processed: number; total: number; currentFile?: string } | null
 }
 
-export default function ImportPage({ onNotify, onImportTracks }: ImportPageProps): ReactNode {
+export default function ImportPage({ onNotify, onImportTracks, onRefreshLibrary, onOpenCloudSettings, cloudConnected = false, cloudProgress = null, importProgress = null }: ImportPageProps): ReactNode {
   const [section, setSection] = useState('progress')
   const [paths, setPaths] = useState<Record<string, string>>({})
   const [toggles, setToggles] = useState<Record<string, Record<string, boolean>>>(() =>
@@ -467,7 +478,58 @@ export default function ImportPage({ onNotify, onImportTracks }: ImportPageProps
   const [running, setRunning] = useState(false)
   const [activeName, setActiveName] = useState<string | null>(null)
   const [tracksAnalysis, setTracksAnalysis] = useState(true)
-  const [tracksFolders, setTracksFolders] = useState(true)
+  const [tracksFolders, setTracksFolders] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem('setforge.settings.v1')
+      if (!raw) return true
+      const parsed = JSON.parse(raw) as { importFoldersAsPlaylists?: boolean }
+      return parsed.importFoldersAsPlaylists ?? true
+    } catch { return true }
+  })
+  const [showSyncComplete, setShowSyncComplete] = useState(false)
+  const [awaitingCloud, setAwaitingCloud] = useState(false)
+  const seenActiveSync = useRef(false)
+
+  useEffect(() => {
+    if (!cloudProgress || !awaitingCloud) return
+    const { phase, uploadTotal } = cloudProgress
+    if (phase === 'pulling' || phase === 'pushing' || phase === 'uploading') {
+      seenActiveSync.current = true
+    }
+    if (phase === 'pulling' || phase === 'pushing') {
+      setStatuses((prev) => ({
+        ...prev,
+        artwork: prev.artwork === 'skipped' ? 'skipped' : prev.artwork,
+        upload: uploadTotal && uploadTotal > 0 ? prev.upload : 'active',
+        sync: 'active'
+      }))
+    }
+    if (phase === 'uploading') {
+      setStatuses((prev) => ({ ...prev, artwork: 'done', upload: 'active', sync: 'idle' }))
+    }
+    if (phase === 'done') {
+      if (!seenActiveSync.current && (uploadTotal ?? 0) === 0) return
+      setStatuses((prev) => ({
+        ...prev,
+        artwork: prev.artwork === 'skipped' ? 'skipped' : 'done',
+        upload: 'done',
+        sync: 'done'
+      }))
+      if ((uploadTotal ?? 0) > 0) {
+        setShowSyncComplete(true)
+      } else {
+        window.setTimeout(() => resetSteps(), 2500)
+      }
+      setAwaitingCloud(false)
+      seenActiveSync.current = false
+    }
+    if (phase === 'error') {
+      if (!seenActiveSync.current) return
+      setStatuses((prev) => ({ ...prev, sync: 'error' }))
+      setAwaitingCloud(false)
+      seenActiveSync.current = false
+    }
+  }, [awaitingCloud, cloudProgress?.phase, cloudProgress?.uploadTotal, cloudProgress?.uploadDone, cloudProgress?.pushed, cloudProgress?.pulled])
 
   const sleep = (ms: number): Promise<void> =>
     new Promise((resolve) => window.setTimeout(resolve, ms))
@@ -489,31 +551,69 @@ export default function ImportPage({ onNotify, onImportTracks }: ImportPageProps
     setSection('progress')
     setRunning(true)
     setActiveName('Tracks')
+    seenActiveSync.current = false
+    setAwaitingCloud(cloudConnected)
     resetSteps()
 
     setStatuses((previous) => ({ ...previous, save: 'active' }))
-    const imported = await onImportTracks()
+    const imported = await onImportTracks({ importFoldersAsPlaylists: tracksFolders })
 
     if (!imported) {
       resetSteps()
+      setAwaitingCloud(false)
       setRunning(false)
       setActiveName(null)
       return
     }
 
-    setStatuses((previous) => ({ ...previous, save: 'done', analyse: 'active' }))
-    await sleep(600)
-    setStatuses((previous) => ({ ...previous, analyse: 'done', smart: 'active' }))
-    await sleep(500)
+    setStatuses((previous) => ({ ...previous, save: 'done', analyse: tracksAnalysis ? 'active' : 'skipped' }))
+    if (tracksAnalysis) {
+      await sleep(300)
+      setStatuses((previous) => ({ ...previous, analyse: 'done' }))
+    }
+    setStatuses((previous) => ({ ...previous, smart: 'active' }))
+    await sleep(300)
     setStatuses((previous) => ({
       ...previous,
       smart: 'done',
-      artwork: 'skipped',
-      upload: 'skipped',
-      sync: 'skipped'
+      artwork: cloudConnected ? 'idle' : 'skipped',
+      upload: cloudConnected ? 'idle' : 'skipped',
+      sync: cloudConnected ? 'idle' : 'skipped'
     }))
     setRunning(false)
     setActiveName(null)
+    if (cloudConnected) {
+      setAwaitingCloud(true)
+    } else {
+      onNotify('success', 'Importación de Tracks completada.')
+    }
+  }
+
+  const startM3UImport = async (def: ImporterDef, path: string): Promise<void> => {
+    if (running) return
+    setSection('progress')
+    setRunning(true)
+    setActiveName(def.name)
+    seenActiveSync.current = false
+    setAwaitingCloud(cloudConnected)
+    resetSteps()
+    setStatuses((prev) => ({ ...prev, save: 'active' }))
+    try {
+      const raw = window.localStorage.getItem('setforge.settings.v1')
+      const s = raw ? JSON.parse(raw) as { excludeTracksUnder10s?: boolean } : {}
+      const summary = await window.api.library.importM3U(path, { excludeTracksUnder10s: s.excludeTracksUnder10s ?? true })
+      setStatuses((prev) => ({ ...prev, save: 'done', analyse: 'skipped', smart: 'done', artwork: cloudConnected ? 'idle' : 'skipped', upload: cloudConnected ? 'idle' : 'skipped', sync: cloudConnected ? 'idle' : 'skipped' }))
+      await onRefreshLibrary?.()
+      onNotify('success', `M3U importado: ${summary.imported} nuevos · ${summary.updated} actualizados${summary.failed ? ` · ${summary.failed} con error` : ''}. Playlist: ${summary.playlistName ?? 'M3U'}.`)
+      if (cloudConnected) setAwaitingCloud(true)
+    } catch (error) {
+      resetSteps()
+      onNotify('error', error instanceof Error ? error.message : 'No se pudo importar el M3U.')
+      setAwaitingCloud(false)
+    } finally {
+      setRunning(false)
+      setActiveName(null)
+    }
   }
 
   const startSimulatedImport = async (def: ImporterDef, path: string): Promise<void> => {
@@ -554,7 +654,14 @@ export default function ImportPage({ onNotify, onImportTracks }: ImportPageProps
       </header>
 
       <ol className="progress-steps">
-        {PROGRESS_STEPS.map((step, index) => (
+        {PROGRESS_STEPS.map((step, index) => {
+          const isUpload = step.key === 'upload'
+          const uploading = isUpload && cloudProgress?.phase === 'uploading'
+          const uploadTotal = cloudProgress?.uploadTotal ?? 0
+          const uploadDone = cloudProgress?.uploadDone ?? 0
+          const uploadFailed = cloudProgress?.uploadFailed ?? 0
+          const pct = uploadTotal > 0 ? Math.round((uploadDone / uploadTotal) * 100) : 0
+          return (
           <li key={step.key} className={`progress-step is-${statuses[step.key]}`}>
             <span className="step-dot">
               {statuses[step.key] === 'done' ? '✓' : index + 1}
@@ -562,19 +669,47 @@ export default function ImportPage({ onNotify, onImportTracks }: ImportPageProps
             <div className="step-body">
               <strong>{step.label}</strong>
               <span>{step.description}</span>
-              {step.cloud ? (
+              {step.key === 'save' && statuses.save === 'active' && importProgress ? (
+                <div className="upload-progress-meta"><span>{importProgress.phase === 'scanning' ? 'Escaneando...' : `${importProgress.processed}/${importProgress.total}`}</span><span>{importProgress.currentFile ?? ''}</span></div>
+              ) : null}
+              {isUpload && uploading ? (
+                <div className="upload-progress">
+                  <div className="upload-progress-bar"><div className="upload-progress-fill" style={{ width: `${pct}%` }} /></div>
+                  <div className="upload-progress-meta"><span>{pct}%</span><span>{uploadDone} of {uploadTotal}</span></div>
+                  <div className="upload-progress-info">
+                    <div><span>Upload Speed</span><strong>Calculando...</strong></div>
+                    <div><span>Currently Uploading</span><strong>{(cloudProgress?.currentFiles ?? []).join(', ') || '—'}</strong></div>
+                    <div><span>Failed Uploads</span><strong>{uploadFailed}</strong></div>
+                  </div>
+                  <button className="btn btn-ghost btn-small" type="button" onClick={() => void window.api.cloud.stopAutoSync()}>
+                    Cancel Upload
+                  </button>
+                </div>
+              ) : null}
+              {step.cloud && !cloudConnected ? (
                 <button
                   className="step-cloud"
                   type="button"
-                  onClick={() => onNotify('success', 'La conexión con la nube llega en la Fase 5.')}
+                  onClick={() => onOpenCloudSettings?.()}
                 >
                   Conectar nube
                 </button>
               ) : null}
             </div>
           </li>
-        ))}
+        )})}
       </ol>
+      {showSyncComplete ? (
+        <div className="modal-backdrop" onClick={() => { setShowSyncComplete(false); resetSteps() }}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ textAlign: 'center' }}>
+            <div style={{ width: 56, height: 56, borderRadius: '50%', background: 'rgba(34,197,94,0.15)', color: '#22c55e', display: 'grid', placeItems: 'center', fontSize: 28, margin: '0 auto 12px' }}>✓</div>
+            <h3>Import and sync complete.</h3>
+            <div className="modal-actions" style={{ justifyContent: 'center' }}>
+              <button type="button" className="btn btn-primary" onClick={() => { setShowSyncComplete(false); resetSteps() }}>Ok</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 
@@ -670,6 +805,7 @@ export default function ImportPage({ onNotify, onImportTracks }: ImportPageProps
               path={paths[def.id] ?? ''}
               toggles={toggles[def.id] ?? {}}
               running={running}
+              enabled={ENABLED_IMPORTERS.has(def.id)}
               onPathChange={(path) =>
                 setPaths((previous) => ({ ...previous, [def.id]: path }))
               }
@@ -682,7 +818,10 @@ export default function ImportPage({ onNotify, onImportTracks }: ImportPageProps
                   }
                 }))
               }
-              onStart={(importer, path) => void startSimulatedImport(importer, path)}
+              onStart={(importer, path) => {
+                if (importer.id === 'm3u-0') void startM3UImport(importer, path)
+                else void startSimulatedImport(importer, path)
+              }}
               onNotify={onNotify}
             />
           ) : null

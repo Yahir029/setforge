@@ -9,7 +9,10 @@ export default defineConfig({
   main: {
     plugins: [
       externalizeDepsPlugin({
-        exclude: ['@setforge/core', '@setforge/audio', 'music-metadata']
+        // Workspace packages are bundled: `@setforge/sync` must share the same
+        // CJS Firebase instance as the main process. If it is left external it
+        // loads as ESM and registers Firestore in a second SDK registry.
+        exclude: ['@setforge/core', '@setforge/audio', '@setforge/sync', 'music-metadata']
       })
     ],
     resolve: {

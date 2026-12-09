@@ -1,5 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
+import type { AccessStatus, CloudStatus } from '../../shared/ipc'
+import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY, loadSettings, type AppSettings as SettingsState } from './settings'
 
 export type SettingsSection =
   | 'account'
@@ -29,92 +31,6 @@ const SECTIONS: SectionInfo[] = [
   { id: 'keyboard', label: 'Teclado', hint: 'Atajos rápidos' },
   { id: 'reset', label: 'Reinicio', hint: 'Herramientas' }
 ]
-
-interface SettingsState {
-  name: string
-  email: string
-  subscription: string
-  lastSync: string
-  automaticUpdates: boolean
-  confirmBeforeQuit: boolean
-  enableLogs: boolean
-  autoPlay: boolean
-  gatePlaybackWhenPaused: boolean
-  quantizeCues: boolean
-  orderPlaylistsAlphanumerically: boolean
-  showRecentlyAdded: string
-  keyDisplayFormat: string
-  fontSize: string
-  contrast: string
-  selectiveUpload: boolean
-  skipUploadTracks: boolean
-  simultaneousAnalysis: number
-  keyAnalysis: string
-  bpmDetectionRange: string
-  autoMoveRename: boolean
-  watchFolder: boolean
-  excludeTracksUnder10s: boolean
-  excludeSeratoCues: boolean
-  excludeDuplicateSeratoMarkers: boolean
-  excludeMikCues: boolean
-  importFoldersAsPlaylists: boolean
-  autoAddCueOnFirstBeat: boolean
-  autoExport: boolean
-  autoExportFormat: string
-  mp3OffsetFix: boolean
-  excludeAutoGridCues: boolean
-  exportVdjLegacyPlaylists: boolean
-  numberOfBackups: string
-}
-
-const DEFAULT_SETTINGS: SettingsState = {
-  name: 'DJ SetForge',
-  email: 'dj@setforge.app',
-  subscription: 'Plan local',
-  lastSync: 'Nunca',
-  automaticUpdates: true,
-  confirmBeforeQuit: true,
-  enableLogs: false,
-  autoPlay: true,
-  gatePlaybackWhenPaused: true,
-  quantizeCues: true,
-  orderPlaylistsAlphanumerically: false,
-  showRecentlyAdded: '1 week',
-  keyDisplayFormat: 'Open',
-  fontSize: 'Normal',
-  contrast: 'Dark Mode',
-  selectiveUpload: false,
-  skipUploadTracks: false,
-  simultaneousAnalysis: 3,
-  keyAnalysis: 'Fastest',
-  bpmDetectionRange: 'None',
-  autoMoveRename: false,
-  watchFolder: false,
-  excludeTracksUnder10s: true,
-  excludeSeratoCues: false,
-  excludeDuplicateSeratoMarkers: false,
-  excludeMikCues: false,
-  importFoldersAsPlaylists: true,
-  autoAddCueOnFirstBeat: false,
-  autoExport: false,
-  autoExportFormat: 'Playlist M3U',
-  mp3OffsetFix: false,
-  excludeAutoGridCues: false,
-  exportVdjLegacyPlaylists: false,
-  numberOfBackups: '10'
-}
-
-const STORAGE_KEY = 'setforge.settings.v1'
-
-function loadSettings(): SettingsState {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
-    if (!raw) return DEFAULT_SETTINGS
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<SettingsState>) }
-  } catch {
-    return DEFAULT_SETTINGS
-  }
-}
 
 interface ToggleProps {
   title: string
@@ -152,16 +68,17 @@ interface SelectRowProps {
   value: string
   options: string[]
   onChange: (value: string) => void
+  disabled?: boolean
 }
 
-function SelectRow({ title, hint, value, options, onChange }: SelectRowProps): ReactNode {
+function SelectRow({ title, hint, value, options, onChange, disabled }: SelectRowProps): ReactNode {
   return (
-    <div className="settings-row">
+    <div className={`settings-row${disabled ? ' is-disabled' : ''}`}>
       <div className="settings-row-text">
         <strong>{title}</strong>
         {hint ? <span>{hint}</span> : null}
       </div>
-      <select className="settings-select" value={value} onChange={(event) => onChange(event.target.value)}>
+      <select className="settings-select" value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
         {options.map((option) => (
           <option key={option} value={option}>
             {option}
@@ -178,17 +95,18 @@ interface FolderRowProps {
   value: string
   actionLabel?: string
   onAction: () => void
+  disabled?: boolean
 }
 
-function FolderRow({ title, hint, value, actionLabel = 'Cambiar carpeta', onAction }: FolderRowProps): ReactNode {
+function FolderRow({ title, hint, value, actionLabel = 'Cambiar carpeta', onAction, disabled }: FolderRowProps): ReactNode {
   return (
-    <div className="settings-row">
+    <div className={`settings-row${disabled ? ' is-disabled' : ''}`}>
       <div className="settings-row-text">
         <strong>{title}</strong>
         {hint ? <span>{hint}</span> : null}
         <code className="settings-path">{value}</code>
       </div>
-      <button className="btn btn-ghost btn-small" type="button" onClick={onAction}>
+      <button className="btn btn-ghost btn-small" type="button" disabled={disabled} onClick={onAction}>
         {actionLabel}
       </button>
     </div>
@@ -210,6 +128,16 @@ function EmptyPanel({ label }: { label: string }): ReactNode {
       <h5>{label}</h5>
       <p className="stats-empty">Sin datos todavía.</p>
     </div>
+  )
+}
+
+function readableError(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) return fallback
+  return (
+    error.message
+      .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+      .replace(/^Error:\s*/i, '')
+      .trim() || fallback
   )
 }
 
@@ -255,28 +183,155 @@ interface SettingsPageProps {
     analyzed: number
     duplicates: number
   }
+  accessStatus?: AccessStatus | null
+  cloudStatus?: CloudStatus | null
+  onAccessSignOut?: () => Promise<void>
+  onAccessDeleteAccount?: () => Promise<void>
   onCloudSyncNow?: () => void
-  onCloudSignIn?: (email: string, password: string) => void
+  onCloudConnect?: () => void
+  onCloudSignInWithGoogle?: () => void
   onCloudSignOut?: () => void
+  onOpenDownloadFolder?: () => void
+  onDownloadAllCloudTracks?: () => void
+  onRemoveCloudDownloads?: () => void | Promise<void>
+  initialSection?: SettingsSection
 }
 
 export default function SettingsPage({
   onNotify,
   libraryStats,
+  accessStatus = null,
+  cloudStatus = null,
+  onAccessSignOut,
+  onAccessDeleteAccount,
   onCloudSyncNow,
-  onCloudSignIn,
-  onCloudSignOut
+  onCloudConnect,
+  onCloudSignInWithGoogle,
+  onCloudSignOut,
+  onOpenDownloadFolder,
+  onDownloadAllCloudTracks,
+  onRemoveCloudDownloads,
+  initialSection = 'account'
 }: SettingsPageProps): ReactNode {
-  const [section, setSection] = useState<SettingsSection>('account')
+  const [section, setSection] = useState<SettingsSection>(initialSection)
   const [settings, setSettings] = useState<SettingsState>(loadSettings)
   const [showMoreStats, setShowMoreStats] = useState(false)
-  const [cloudPassword, setCloudPassword] = useState('')
+  const [insights, setInsights] = useState<{ topGenres: Array<{label:string;value:number}>; mostPlayed: Array<{label:string;value:number}>; topArtists: Array<{label:string;value:number}>; longestTracks: Array<{label:string;value:number;trackId?:string;artworkPath?:string|null;title?:string}>; topPlaylists: Array<{label:string;value:number}>; heaviestTracks: Array<{label:string;value:number;trackId?:string;artworkPath?:string|null;title?:string}> } | null>(null)
+  const [cloudDownloadDialog, setCloudDownloadDialog] = useState<'on' | 'off' | null>(null)
+  const [downloadDir, setDownloadDir] = useState('')
+  const [backups, setBackups] = useState<{ items: Array<{ name: string; path: string; size: number; createdAt: string | null }>; totalBytes: number; dir: string } | null>(null)
+  const [backupBusy, setBackupBusy] = useState<string | null>(null)
+  const [passwordModal, setPasswordModal] = useState(false)
+  const [chartMode, setChartMode] = useState<'bpm' | 'key' | 'genre'>('bpm')
+  const [dist, setDist] = useState<{ bpm: Array<{label:string;value:number}>; key: Array<{label:string;value:number}>; genre: Array<{label:string;value:number}> }>({ bpm: [], key: [], genre: [] })
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordBusy, setPasswordBusy] = useState(false)
+  const [passwordError, setPasswordError] = useState<string | null>(null)
+  const [freeSpace, setFreeSpace] = useState('—')
+  const downloadAllCloud = settings.downloadAllCloudTracks
+  const signedIn = Boolean(accessStatus?.signedIn)
+
+  const submitPasswordChange = async (): Promise<void> => {
+    setPasswordError(null)
+    if (!accessStatus?.hasPassword) {
+      setPasswordError(
+        'Esta cuenta entra con Google. Cambia la contraseña desde tu cuenta de Google.'
+      )
+      return
+    }
+    if (!currentPassword) {
+      setPasswordError('Escribe tu contraseña actual.')
+      return
+    }
+    if (newPassword.length < 6) {
+      setPasswordError('La contraseña debe tener al menos 6 caracteres.')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError('Las contraseñas no coinciden.')
+      return
+    }
+    setPasswordBusy(true)
+    try {
+      await window.api.access.changePassword(currentPassword, newPassword)
+      setPasswordModal(false)
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      onNotify('success', 'Contraseña actualizada.')
+    } catch (error) {
+      setPasswordError(readableError(error, 'No se pudo actualizar la contraseña.'))
+    } finally {
+      setPasswordBusy(false)
+    }
+  }
+
+  const loadBackups = async (): Promise<void> => {
+    try { setBackups(await window.api.backups.list()) } catch { /* ignore */ }
+  }
+
+  useEffect(() => {
+    if (section !== 'backups') return
+    void loadBackups()
+  }, [section])
+
+  useEffect(() => {
+    if (section !== 'stats') return
+    void window.api.library.getInsights().then(setInsights).catch(() => {})
+  }, [section])
+
+  useEffect(() => {
+    if (section !== 'account') return
+    void (async () => {
+      try {
+        if (cloudStatus?.driveConnected) {
+          const q = await window.api.cloud.driveQuota()
+          if (q.connected && q.freeBytes != null) {
+            setFreeSpace(`${(q.freeBytes / 1024 ** 3).toFixed(2)} GB (Drive)`)
+            return
+          }
+        }
+      } catch {
+        // fall back to local disk
+      }
+      try {
+        const info = await window.api.system.getDiskFree()
+        if (info?.freeBytes != null) {
+          setFreeSpace(`${(info.freeBytes / 1024 ** 3).toFixed(2)} GB (disco)`)
+        }
+      } catch {}
+    })()
+  }, [section, cloudStatus?.driveConnected])
+
+  useEffect(() => {
+    void window.api.cloud.setOptions({
+      selectiveUpload: settings.selectiveUpload,
+      skipUploadTracks: settings.skipUploadTracks
+    }).catch(() => {})
+  }, [settings.selectiveUpload, settings.skipUploadTracks])
+
+  useEffect(() => {
+    void window.api.system.setConfirmQuit(settings.confirmBeforeQuit).catch(() => {})
+  }, [settings.confirmBeforeQuit])
+
+  useEffect(() => {
+    void window.api.library.getDistributions().then(setDist).catch(() => {})
+  }, [libraryStats.tracks, libraryStats.analyzed])
+
+  useEffect(() => {
+    void window.api.cloud
+      .downloadStatus()
+      .then((status) => setDownloadDir(status.downloadDir))
+      .catch(() => {})
+  }, [])
 
   const patch = (values: Partial<SettingsState>): void => {
     setSettings((previous) => {
       const next = { ...previous, ...values }
       try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+        window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next))
       } catch {
         // Storage may be unavailable; keep the in-memory value.
       }
@@ -286,139 +341,338 @@ export default function SettingsPage({
 
   const stats = libraryStats ?? { tracks: 0, playlists: 0, analyzed: 0, duplicates: 0 }
 
+  const syncReady = Boolean(cloudStatus?.userId)
+  const cloudConnected = Boolean(cloudStatus?.driveConnected)
+  const cloudUser =
+    cloudStatus?.cloudEmail ??
+    cloudStatus?.cloudDisplayName ??
+    cloudStatus?.displayName ??
+    accessStatus?.email ??
+    null
+  const lastSyncLabel = cloudStatus?.lastSyncAt
+    ? new Date(cloudStatus.lastSyncAt).toLocaleString('es-MX')
+    : 'Sin sincronizar'
+
   const account = (
     <div className="settings-section">
-      <div className="settings-panel">
-        <h3>Cuenta</h3>
-        <p className="settings-lead">Información del usuario y estado de la biblioteca local.</p>
-
-        <Group title="Información del usuario">
-          <div className="settings-row">
-            <div className="settings-row-text">
-              <strong>Nombre</strong>
-            </div>
-            <input
-              className="settings-input"
-              value={settings.name}
-              onChange={(event) => patch({ name: event.target.value })}
-            />
-          </div>
-          <div className="settings-row">
-            <div className="settings-row-text">
-              <strong>Correo electrónico</strong>
-            </div>
-            <input
-              className="settings-input"
-              type="email"
-              value={settings.email}
-              onChange={(event) => patch({ email: event.target.value })}
-            />
-          </div>
-          <div className="settings-row">
-            <div className="settings-row-text">
-              <strong>Suscripción</strong>
-            </div>
-            <span className="settings-badge">{settings.subscription}</span>
-          </div>
-          <div className="settings-row">
-            <div className="settings-row-text">
-              <strong>Última sincronización</strong>
-            </div>
-            <span className="settings-muted">{settings.lastSync}</span>
-          </div>
-        </Group>
-
-        <Group title="Acciones de cuenta">
-          <div className="settings-actions">
-            <button className="btn btn-ghost" type="button" onClick={() => onNotify('success', 'Sesión cerrada (modo local).')}>
-              Cerrar sesión
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={() => onNotify('success', 'Te enviamos un enlace para cambiar la contraseña.')}>
-              Cambiar contraseña
-            </button>
-            <button className="btn btn-primary" type="button" onClick={() => onNotify('success', 'Los planes de pago llegan con la nube.')}>
-              Actualizar plan
-            </button>
-          </div>
-        </Group>
-
-        <Group title="Biblioteca">
-          <div className="settings-metrics">
-            <div>
-              <span>Pistas</span>
-              <strong>{stats.tracks.toLocaleString('es-MX')}</strong>
-            </div>
-            <div>
-              <span>Cues / Loops</span>
-              <strong>—</strong>
-            </div>
-            <div>
-              <span>Beatgrid Tempos</span>
-              <strong>—</strong>
-            </div>
-            <div>
-              <span>Playlists</span>
-              <strong>{stats.playlists.toLocaleString('es-MX')}</strong>
-            </div>
-            <div>
-              <span>Pistas en playlists</span>
-              <strong>—</strong>
-            </div>
-            <div>
-              <span>Pistas descargadas</span>
-              <strong>0</strong>
-            </div>
-            <div>
-              <span>Tamaño total</span>
-              <strong>—</strong>
-            </div>
-            <div>
-              <span>Espacio libre</span>
-              <strong>—</strong>
-            </div>
-          </div>
-        </Group>
-
-        <Group title="Resumen de la biblioteca">
-          <div className="settings-chart-filters">
-            <span className="settings-chip is-disabled">Tonalidad</span>
-            <span className="settings-chip is-active">BPM</span>
-            <span className="settings-chip">Género</span>
-          </div>
-          <div className="settings-chart">
-            {[38, 62, 48, 74, 55, 30].map((height, index) => (
-              <div className="settings-chart-col" key={index}>
-                <span style={{ height: `${height}%` }} />
-              </div>
-            ))}
-          </div>
-          <div className="settings-chart-axis">
-            {['1M', '4M', '5D', '7D', '9D', '9M'].map((label) => (
-              <span key={label}>{label}</span>
-            ))}
-          </div>
-        </Group>
-
-        <Group title="Zona de peligro">
-          <div className="settings-row">
-            <div className="settings-row-text">
-              <strong>Eliminar cuenta</strong>
-              <span>Borra la cuenta y todos los datos asociados. Esta acción no se puede deshacer.</span>
-            </div>
-            <button
-              className="btn btn-danger"
-              type="button"
-              onClick={() => {
-                if (window.confirm('¿Eliminar la cuenta y todos los datos locales?')) {
-                  onNotify('error', 'Eliminación de cuenta pendiente de la nube.')
-                }
-              }}
-            >
-              Eliminar cuenta
-            </button>
-          </div>
-        </Group>
+      <div className="account-head">
+        <div>
+          <h3>Cuenta</h3>
+          <p className="settings-lead">Tu perfil, la nube y el estado de tu biblioteca.</p>
+        </div>
+        <button
+          className="btn btn-ghost account-logout"
+          type="button"
+          onClick={() => void onAccessSignOut?.()}
+        >
+          Cerrar sesión
+          <span aria-hidden="true">↪</span>
+        </button>
       </div>
+
+      <div className="account-columns">
+        <div className="account-column">
+          <section className="settings-panel account-card">
+            <header className="account-card-head">
+              <span className="account-card-icon" aria-hidden="true">◉</span>
+              <h4>USUARIO</h4>
+            </header>
+            <div className="account-info-list">
+              <div className="account-info-row">
+                <span>Nombre:</span>
+                <strong>
+                  {accessStatus?.displayName ?? 'DJ SetForge'}
+                  <em aria-hidden="true">›</em>
+                </strong>
+              </div>
+              <div className="account-info-row">
+                <span>Correo:</span>
+                <strong>
+                  {accessStatus?.email ?? '—'}
+                  <em aria-hidden="true">›</em>
+                </strong>
+              </div>
+              <div className="account-info-row">
+                <span>Suscripción:</span>
+                <strong className="account-accent">{settings.subscription}</strong>
+              </div>
+              <div className="account-info-row">
+                <span>Última sincronización:</span>
+                <strong>{lastSyncLabel}</strong>
+              </div>
+            </div>
+          </section>
+
+          <section className="settings-panel account-card">
+            <header className="account-card-head">
+              <span className="account-card-icon" aria-hidden="true">☁</span>
+              <h4>NUBE</h4>
+            </header>
+            <div className="account-info-list">
+              <div className="account-info-row">
+                <span>Google Drive:</span>
+                <strong className={cloudConnected ? 'account-online' : undefined}>
+                  {cloudConnected ? (cloudStatus?.cloudEmail ?? 'Conectado') : 'Sin conectar'}
+                  <em aria-hidden="true">›</em>
+                </strong>
+              </div>
+              <div className="account-info-row">
+                <span>Sincronización:</span>
+                <strong className={syncReady ? 'account-online' : undefined}>
+                  {syncReady ? 'Activa' : 'Sin conectar'}
+                </strong>
+              </div>
+              <div className="account-info-row">
+                <span>Pistas subidas:</span>
+                <strong>{syncReady ? stats.tracks.toLocaleString('es-MX') : '—'}</strong>
+              </div>
+              <div className="account-info-row">
+                <span>Espacio libre:</span>
+                <strong>{freeSpace}</strong>
+              </div>
+              <div className="account-info-row">
+                <span>Descarga automática:</span>
+                <strong>{settings.downloadAllCloudTracks ? 'Activada' : 'Desactivada'}</strong>
+              </div>
+            </div>
+            <div className="settings-actions">
+              {syncReady ? (
+                <>
+                  <button className="btn btn-ghost btn-small" type="button" onClick={() => onCloudSyncNow?.()}>
+                    Sincronizar ahora
+                  </button>
+                  {!cloudConnected ? (
+                    <button className="btn btn-primary btn-small" type="button" onClick={() => onCloudSignInWithGoogle?.()}>
+                      Conectar Google Drive
+                    </button>
+                  ) : null}
+                  <button className="btn btn-ghost btn-small" type="button" onClick={() => onCloudSignOut?.()}>
+                    Desconectar
+                  </button>
+                </>
+              ) : (
+                <button className="btn btn-primary btn-small" type="button" onClick={() => onCloudSignInWithGoogle?.()}>
+                  Conectar Google Drive
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+
+        <aside className="account-column account-column-side">
+          <section className="settings-panel account-card">
+            <header className="account-card-head">
+              <span className="account-card-icon" aria-hidden="true">♫</span>
+              <h4>BIBLIOTECA</h4>
+            </header>
+            <div className="account-info-list account-library-list">
+              <div className="account-info-row">
+                <span>Pistas:</span>
+                <strong>{stats.tracks.toLocaleString('es-MX')}</strong>
+              </div>
+              <div className="account-info-row">
+                <span>Cues / Loops:</span>
+                <strong>—</strong>
+              </div>
+              <div className="account-info-row">
+                <span>Beatgrid Tempos:</span>
+                <strong>—</strong>
+              </div>
+              <div className="account-info-row">
+                <span>Playlists:</span>
+                <strong>{stats.playlists.toLocaleString('es-MX')}</strong>
+              </div>
+              <div className="account-info-row">
+                <span>Pistas en playlists:</span>
+                <strong>—</strong>
+              </div>
+              <div className="account-info-row">
+                <span>Pistas descargadas:</span>
+                <strong>0</strong>
+              </div>
+              <div className="account-info-row">
+                <span>Tamaño total:</span>
+                <strong>—</strong>
+              </div>
+              <div className="account-info-row">
+                <span>Espacio libre:</span>
+                <strong>{freeSpace}</strong>
+              </div>
+            </div>
+          </section>
+
+          <button
+            className="account-action"
+            type="button"
+            onClick={() => {
+              if (!accessStatus?.hasPassword) {
+                onNotify(
+                  'success',
+                  'Esta cuenta entra con Google. Cambia la contraseña desde tu cuenta de Google.'
+                )
+                return
+              }
+              setCurrentPassword('')
+              setNewPassword('')
+              setConfirmPassword('')
+              setPasswordError(null)
+              setPasswordModal(true)
+            }}
+          >
+            <span className="account-action-icon" aria-hidden="true">⊘</span>
+            <span>Cambiar contraseña</span>
+            <em aria-hidden="true">›</em>
+          </button>
+          <button
+            className="account-action"
+            type="button"
+            onClick={() => onNotify('success', 'Los planes de pago llegan con la nube.')}
+          >
+            <span className="account-action-icon" aria-hidden="true">▤</span>
+            <span>Actualizar plan</span>
+            <em aria-hidden="true">›</em>
+          </button>
+        </aside>
+      </div>
+
+      <section className="settings-panel account-overview">
+        <header className="account-overview-head">
+          <h4>
+            <span aria-hidden="true">▥</span> RESUMEN DE LA BIBLIOTECA
+          </h4>
+          <div className="account-chart-filters">
+            <button type="button" className={chartMode === 'key' ? 'is-active' : ''} onClick={() => setChartMode('key')}>Tonalidad</button>
+            <button type="button" className={chartMode === 'bpm' ? 'is-active' : ''} onClick={() => setChartMode('bpm')}>BPM</button>
+            <button type="button" className={chartMode === 'genre' ? 'is-active' : ''} onClick={() => setChartMode('genre')}>Género</button>
+          </div>
+        </header>
+        {(() => {
+          const rows = dist[chartMode] ?? []
+          const max = Math.max(1, ...rows.map((r) => r.value))
+          const colors = ['#a855f7', '#06b6d4', '#10b981', '#84cc16', '#ef4444', '#f59e0b', '#3b82f6', '#ec4899', '#14b8a6', '#f97316', '#8b5cf6', '#22c55e']
+          return (
+            <>
+              <div className="account-chart">
+                <span className="account-chart-max">{max}</span>
+                <div className="account-chart-bars" key={chartMode}>
+                  {rows.length === 0 ? (
+                    <div className="settings-note" style={{ padding: '16px 0' }}>Sin datos todavía.</div>
+                  ) : rows.map((row, index) => (
+                    <span key={`${row.label}-${index}`} className="account-chart-bar" title={`${row.label}: ${row.value}`}>
+                      <i className="account-chart-bar-fill" style={{ height: `${Math.max(4, (row.value / max) * 100)}%`, background: colors[index % colors.length], animationDelay: `${index * 35}ms` }} />
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="account-chart-axis">
+                {(rows.length === 0 ? ['—'] : rows).map((row, i) => (
+                  <span key={`${typeof row === 'string' ? row : row.label}-${i}`}>{typeof row === 'string' ? row : row.label}</span>
+                ))}
+              </div>
+            </>
+          )
+        })()}
+      </section>
+
+      <button
+        className="account-delete"
+        type="button"
+        onClick={() => {
+          if (window.confirm('¿Eliminar la cuenta de acceso de este equipo?')) {
+            void onAccessDeleteAccount?.()
+          }
+        }}
+      >
+        <span aria-hidden="true">⚠</span>
+        Eliminar cuenta
+      </button>
+
+      {passwordModal ? (
+        <div className="modal-backdrop" onClick={() => { if (!passwordBusy) setPasswordModal(false) }}>
+          <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+            <h3>Cambiar contraseña</h3>
+            <p className="modal-copy">
+              Define una contraseña nueva para {accessStatus?.email ?? 'tu cuenta de acceso'}.
+            </p>
+            <div className="account-auth-field">
+              <span>Contraseña actual</span>
+              <input
+                type="password"
+                value={currentPassword}
+                autoFocus
+                autoComplete="current-password"
+                placeholder="Tu contraseña actual"
+                onChange={(event) => setCurrentPassword(event.target.value)}
+              />
+            </div>
+            <div className="account-auth-field">
+              <span>Nueva contraseña</span>
+              <input
+                type="password"
+                value={newPassword}
+                autoFocus
+                autoComplete="new-password"
+                placeholder="Mínimo 6 caracteres"
+                onChange={(event) => setNewPassword(event.target.value)}
+              />
+            </div>
+            <div className="account-auth-field">
+              <span>Confirmar contraseña</span>
+              <input
+                type="password"
+                value={confirmPassword}
+                autoComplete="new-password"
+                placeholder="Repite la contraseña"
+                onChange={(event) => setConfirmPassword(event.target.value)}
+              />
+            </div>
+            {passwordError ? <p className="account-auth-error">{passwordError}</p> : null}
+            <div className="modal-actions">
+              <button className="btn btn-ghost" type="button" disabled={passwordBusy} onClick={() => setPasswordModal(false)}>
+                CANCELAR
+              </button>
+              <button className="btn btn-primary" type="button" disabled={passwordBusy} onClick={() => void submitPasswordChange()}>
+                {passwordBusy ? 'GUARDANDO…' : 'GUARDAR'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+
+  const fmtDur = (seconds: number): string => {
+    const s = Math.max(0, Math.round(seconds))
+    const m = Math.floor(s / 60)
+    const r = s % 60
+    return `${m}:${String(r).padStart(2, '0')}`
+  }
+
+  type InsightItem = { label: string; value: number; trackId?: string; artworkPath?: string | null; title?: string }
+
+  const ArtThumb = ({ item }: { item: InsightItem }) => {
+    const [failed, setFailed] = useState(false)
+    const url = item.artworkPath ? `setforge-media://artwork/${encodeURIComponent(item.artworkPath)}` : null
+    if (url && !failed) return <img className="stats-art" src={url} alt="" loading="lazy" onError={() => setFailed(true)} />
+    return <span className="stats-art stats-art-fallback">♪</span>
+  }
+
+  const StatList = ({ label, items, suffix, formatter, showArt }: { label: string; items: InsightItem[]; suffix?: string; formatter?: (v:number)=>string; showArt?: boolean }) => (
+    <div className="stats-panel">
+      <h5>{label}</h5>
+      {items.length === 0 ? <p className="stats-empty">Sin datos todavía.</p> : (
+        <ol className="stats-list">
+          {items.map((item, idx) => (
+            <li key={`${label}-${item.trackId ?? item.label}-${idx}`} className="stats-list-row">
+              <span className="stats-list-main">
+                {showArt ? <ArtThumb item={item} /> : null}
+                <span className="stats-list-label" title={item.title ?? item.label}>{showArt ? (item.title ?? item.label) : item.label}</span>
+              </span>
+              <strong className="stats-list-value">{formatter ? formatter(item.value) : item.value}{suffix ?? ''}</strong>
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   )
 
@@ -435,14 +689,14 @@ export default function SettingsPage({
           </button>
         </div>
         <div className="stats-panel-grid">
-          <EmptyPanel label="Mejores géneros" />
-          <EmptyPanel label="Más reproducidas" />
-          <EmptyPanel label="Mejores artistas" />
-          <EmptyPanel label="Pistas más largas" />
+          <StatList label="Mejores géneros" items={insights?.topGenres ?? []} suffix=" tracks" />
+          <StatList label="Más reproducidas" items={insights?.mostPlayed ?? []} suffix=" plays" />
+          <StatList label="Mejores artistas" items={insights?.topArtists ?? []} suffix=" tracks" />
+          <StatList label="Pistas más largas" items={insights?.longestTracks ?? []} formatter={fmtDur} showArt />
           {showMoreStats ? (
             <>
-              <EmptyPanel label="Mejores playlists" />
-              <EmptyPanel label="Pistas más pesadas" />
+              <StatList label="Mejores playlists" items={insights?.topPlaylists ?? []} suffix=" tracks" />
+              <StatList label="Pistas más pesadas" items={insights?.heaviestTracks ?? []} suffix=" MB" showArt />
             </>
           ) : null}
         </div>
@@ -457,14 +711,28 @@ export default function SettingsPage({
         <p className="settings-lead">Control fino del motor, importación y exportación.</p>
 
         <Group title="General">
-          <Toggle title="Actualizaciones automáticas" checked={settings.automaticUpdates} onChange={(v) => patch({ automaticUpdates: v })} />
+          <Toggle title="Actualizaciones automáticas" hint="Requiere un canal de actualizaciones; no disponible en esta versión." checked={settings.automaticUpdates} onChange={(v) => patch({ automaticUpdates: v })} disabled />
           <Toggle title="Confirmar antes de salir" checked={settings.confirmBeforeQuit} onChange={(v) => patch({ confirmBeforeQuit: v })} />
-          <Toggle title="Habilitar registros" checked={settings.enableLogs} onChange={(v) => patch({ enableLogs: v })} />
-          <Toggle title="Reproducción automática" checked={settings.autoPlay} onChange={(v) => patch({ autoPlay: v })} />
-          <Toggle title="Bloquear reproducción en pausa" checked={settings.gatePlaybackWhenPaused} onChange={(v) => patch({ gatePlaybackWhenPaused: v })} />
+          <Toggle title="Habilitar registros" hint="Guarda registros de la app en SETFORGE/Logs para diagnóstico." checked={settings.enableLogs} onChange={(v) => {
+            patch({ enableLogs: v })
+            void window.api.library.setEnableLogs(v).catch(() => {})
+          }} />
+          <Toggle title="Reproducción automática" hint="Inicia la reproducción al abrir un track." checked={settings.autoPlay} onChange={(v) => patch({ autoPlay: v })} />
+          <Toggle title="Bloquear reproducción en pausa" hint="No disponible en esta versión." checked={settings.gatePlaybackWhenPaused} onChange={(v) => patch({ gatePlaybackWhenPaused: v })} disabled />
           <Toggle title="Cuantizar cues (snap a la rejilla)" checked={settings.quantizeCues} onChange={(v) => patch({ quantizeCues: v })} />
           <SelectRow title="Mostrar añadidos recientemente" value={settings.showRecentlyAdded} options={['1 day', '1 week', '1 month', 'Never']} onChange={(v) => patch({ showRecentlyAdded: v })} />
-          <FolderRow title="Música descargada" value="~/Music/SetForge" onAction={() => onNotify('success', 'Selector de carpeta pendiente de integración.')} />
+          <FolderRow
+            title="Música descargada"
+            value={downloadDir || 'Carpeta de descargas de SetForge'}
+            actionLabel="Abrir carpeta"
+            onAction={() => {
+              if (onOpenDownloadFolder) {
+                onOpenDownloadFolder()
+              } else {
+                void window.api.cloud.openDownloadFolder()
+              }
+            }}
+          />
           <SelectRow title="Formato de tonalidad" value={settings.keyDisplayFormat} options={['Open', 'Camelot', 'Classic']} onChange={(v) => patch({ keyDisplayFormat: v })} />
           <Toggle title="Ordenar playlists alfabéticamente" checked={settings.orderPlaylistsAlphanumerically} onChange={(v) => patch({ orderPlaylistsAlphanumerically: v })} />
           <SelectRow title="Tamaño de fuente (accesibilidad)" value={settings.fontSize} options={['Small', 'Normal', 'Large']} onChange={(v) => patch({ fontSize: v })} />
@@ -493,39 +761,57 @@ export default function SettingsPage({
           </div>
           <SelectRow title="Análisis de tonalidad" value={settings.keyAnalysis} options={['Fastest', 'Balanced', 'Accurate']} onChange={(v) => patch({ keyAnalysis: v })} />
           <SelectRow title="Rango de detección de BPM" value={settings.bpmDetectionRange} options={['None', '60–120', '90–150', '120–200', 'Full']} onChange={(v) => patch({ bpmDetectionRange: v })} />
-          <Toggle title="Mover y renombrar archivos automáticamente" checked={settings.autoMoveRename} onChange={(v) => patch({ autoMoveRename: v })} />
-          {settings.autoMoveRename ? (
-            <FolderRow
-              title="Reglas de mover y renombrar"
-              hint="Patrón de destino"
-              value="Artista / Año / Título"
-              actionLabel="Configurar"
-              onAction={() => onNotify('success', 'Editor de reglas pendiente de integración.')}
-            />
-          ) : null}
           <Toggle title="Vigilar carpeta" checked={settings.watchFolder} onChange={(v) => patch({ watchFolder: v })} />
           {settings.watchFolder ? (
             <FolderRow
               title="Carpeta vigilada"
-              value="~/Music/SetForge Watch"
-              onAction={() => onNotify('success', 'Selector de carpeta pendiente de integración.')}
+              value={settings.watchFolderPath || 'Sin carpeta seleccionada'}
+              actionLabel="Seleccionar"
+              onAction={() => {
+                void window.api.library.pickFolder().then((folder) => {
+                  if (folder) {
+                    patch({ watchFolderPath: folder })
+                    onNotify('success', `Carpeta vigilada: ${folder}`)
+                  }
+                })
+              }}
             />
           ) : null}
           <Toggle title="Excluir pistas menores a 10 s" checked={settings.excludeTracksUnder10s} onChange={(v) => patch({ excludeTracksUnder10s: v })} />
-          <Toggle title="Excluir cues de Serato en el análisis" checked={settings.excludeSeratoCues} onChange={(v) => patch({ excludeSeratoCues: v })} />
-          <Toggle title="Excluir 'Serato Markers2' duplicados" checked={settings.excludeDuplicateSeratoMarkers} onChange={(v) => patch({ excludeDuplicateSeratoMarkers: v })} />
-          <Toggle title="Excluir cues de MIK en el análisis" checked={settings.excludeMikCues} onChange={(v) => patch({ excludeMikCues: v })} />
+          <Toggle title="Excluir cues de Serato en el análisis (pendiente)" hint="Pendiente: la importación/lectura de cues Serato no está integrada en este flujo." checked={settings.excludeSeratoCues} onChange={(v) => patch({ excludeSeratoCues: v })} disabled />
+          <Toggle title="Excluir 'Serato Markers2' duplicados (pendiente)" hint="Pendiente: la importación/lectura de cues Serato no está integrada en este flujo." checked={settings.excludeDuplicateSeratoMarkers} onChange={(v) => patch({ excludeDuplicateSeratoMarkers: v })} disabled />
+          <Toggle title="Excluir cues de MIK en el análisis (pendiente)" hint="Pendiente: la importación/lectura de cues MIK no está integrada en este flujo." checked={settings.excludeMikCues} onChange={(v) => patch({ excludeMikCues: v })} disabled />
           <Toggle title="Importar carpetas como playlists" checked={settings.importFoldersAsPlaylists} onChange={(v) => patch({ importFoldersAsPlaylists: v })} />
           <Toggle title="Añadir cue en el primer beat" checked={settings.autoAddCueOnFirstBeat} onChange={(v) => patch({ autoAddCueOnFirstBeat: v })} />
+          <Toggle
+            title="Completar metadatos en línea"
+            hint="Al analizar, rellena género, año, sello, rating y comentarios con iTunes y Deezer."
+            checked={settings.fetchOnlineMetadata}
+            onChange={(v) => patch({ fetchOnlineMetadata: v })}
+          />
         </Group>
 
         <Group title="Exportación">
-          <Toggle title="Auto-exportar" checked={settings.autoExport} onChange={(v) => patch({ autoExport: v })} />
-          <FolderRow title="Carpeta de auto-exportación" value="~/Music/SetForge Export" onAction={() => onNotify('success', 'Selector de carpeta pendiente de integración.')} />
-          <SelectRow title="Formato de auto-exportación" value={settings.autoExportFormat} options={['Playlist M3U', 'Rekordbox XML', 'Traktor NML']} onChange={(v) => patch({ autoExportFormat: v })} />
-          <Toggle title="Corrección de offset MP3 (cues/waveform EngineDJ/VDJ)" checked={settings.mp3OffsetFix} onChange={(v) => patch({ mp3OffsetFix: v })} />
-          <Toggle title="Excluir cues de AutoGrid" checked={settings.excludeAutoGridCues} onChange={(v) => patch({ excludeAutoGridCues: v })} />
-          <Toggle title="Exportar playlists legacy de VDJ" checked={settings.exportVdjLegacyPlaylists} onChange={(v) => patch({ exportVdjLegacyPlaylists: v })} />
+          <Toggle title="Auto-exportar" hint="Exporta automáticamente tus playlists a la carpeta indicada." checked={settings.autoExport} onChange={(v) => patch({ autoExport: v })} />
+          <FolderRow
+            title="Carpeta de auto-exportación"
+            value={settings.autoExportFolder || '~/Music/SetForge Export'}
+            actionLabel="Seleccionar"
+            disabled={!settings.autoExport}
+            onAction={() => {
+              if (!settings.autoExport) return
+              void window.api.library.pickFolder().then((folder) => {
+                if (folder) {
+                  patch({ autoExportFolder: folder })
+                  onNotify('success', `Carpeta de exportación: ${folder}`)
+                }
+              })
+            }}
+          />
+          <SelectRow title="Formato de auto-exportación" value={settings.autoExportFormat} options={['Playlist M3U', 'Rekordbox XML', 'Traktor NML']} disabled={!settings.autoExport} onChange={(v) => patch({ autoExportFormat: v })} />
+          <Toggle title="Corrección de offset MP3 (cues/waveform EngineDJ/VDJ)" hint="Se aplicará cuando esté disponible el motor de exportación correspondiente." checked={settings.mp3OffsetFix} onChange={(v) => patch({ mp3OffsetFix: v })} disabled />
+          <Toggle title="Excluir cues de AutoGrid" hint="Disponible cuando se integre la lectura de cues externos." checked={settings.excludeAutoGridCues} onChange={(v) => patch({ excludeAutoGridCues: v })} disabled />
+          <Toggle title="Exportar playlists legacy de VDJ" hint="Disponible cuando se integre la escritura de VirtualDJ." checked={settings.exportVdjLegacyPlaylists} onChange={(v) => patch({ exportVdjLegacyPlaylists: v })} disabled />
         </Group>
       </div>
     </div>
@@ -534,56 +820,171 @@ export default function SettingsPage({
   const cloud = (
     <div className="settings-section">
       <div className="settings-panel">
-        <h3>Nube</h3>
-        <p className="settings-lead">
-          Sincroniza playlists y cues entre equipos con Firebase. Las credenciales se configuran en
-          <code> apps/desktop/.env</code>.
-        </p>
-        <div className="settings-row">
-          <div className="settings-row-text">
-            <strong>Contraseña de la nube</strong>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <h3 style={{ margin: 0 }}>Sincronización en la nube</h3>
+            <span className={`settings-chip ${syncReady ? '' : 'muted'}`}>
+              {syncReady ? 'SYNC ONLINE' : 'SYNC OFFLINE'}
+            </span>
           </div>
-          <input
-            className="settings-input"
-            type="password"
-            placeholder="Contraseña"
-            value={cloudPassword}
-            onChange={(event) => setCloudPassword(event.target.value)}
-          />
+          <a className="btn btn-ghost" href="https://setforge.app/guides/cloud" target="_blank" rel="noreferrer">
+            Cloud Setup Guide
+          </a>
         </div>
-        <div className="settings-callout">
-          <strong>Sesión en la nube</strong>
-          <p>Usa el correo de la sección Cuenta y tu contraseña de Firebase.</p>
-          <div className="settings-actions">
-            <button
-              className="btn btn-primary"
-              type="button"
-              disabled={!settings.email.trim() || !cloudPassword}
-              onClick={() => onCloudSignIn?.(settings.email.trim(), cloudPassword)}
-            >
-              Iniciar sesión
-            </button>
-            <button className="btn btn-primary" type="button" onClick={() => onCloudSyncNow?.()}>
-              Sincronizar ahora
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={() => onCloudSignOut?.()}>
-              Cerrar sesión
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={() => onNotify('success', 'La lista de precios estará disponible pronto.')}>
-              Precios
-            </button>
+
+        {!cloudConnected ? (
+          <div className="settings-cloud-layout">
+            <div className="settings-cloud-copy">
+              <p className="settings-cloud-intro">
+                Cuando está activo, SetForge sincroniza tu biblioteca en la nube y sube tus pistas a tu
+                almacenamiento en la nube, donde tienes el control total.
+              </p>
+              <ul className="settings-bullets">
+                <li>Sincroniza tu biblioteca en tu ordenador de escritorio, portátil y teléfono.</li>
+                <li>Organiza listas de reproducción y haz ediciones en cualquier dispositivo.</li>
+                <li>Transmite en otros dispositivos, o descarga y escucha sin conexión (offline).</li>
+              </ul>
+              <div className="settings-cloud-cta">
+                {signedIn ? (
+                  <>
+                    <p className="settings-cloud-cta-label">Conecta tu almacenamiento en la nube para habilitar la sincronización:</p>
+                    <button className="btn btn-primary settings-cloud-connect" type="button" onClick={() => onCloudSignInWithGoogle?.()}>
+                      Conectar Google Drive
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="settings-cloud-cta-label">Primero activa tu cuenta de acceso a SetForge:</p>
+                    <button className="btn btn-primary settings-cloud-connect" type="button" onClick={() => setSection('account')}>
+                      Ir a Cuenta
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="settings-cloud-visual" aria-hidden="true">
+              <div className="cloud-visual-card">
+                <div className="cloud-visual-icon">☁</div>
+                <div className="cloud-visual-devices">
+                  <span>Escritorio</span>
+                  <span>Portátil</span>
+                  <span>Teléfono</span>
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-        <div className="settings-pending">
-          <span className="settings-chip">Sincronización</span>
-          <p>
-            Playlists y cue points se sincronizan por usuario. Los archivos de audio permanecen
-            locales en cada equipo.
-          </p>
-        </div>
+        ) : (
+          <div className="settings-cloud-connected">
+            <div className="settings-callout" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+              <div>
+                <strong style={{ color: '#22c55e' }}>Google Drive Connected</strong>
+                <p style={{ margin: '4px 0 0' }}>
+                  {cloudStatus?.cloudEmail ?? cloudStatus?.cloudDisplayName ?? cloudStatus?.displayName ?? cloudStatus?.userId ?? 'Cuenta conectada'}
+                </p>
+              </div>
+              <button className="btn btn-ghost" type="button" onClick={() => onCloudSignOut?.()}>
+                Disconnect
+              </button>
+            </div>
+
+            <div className="settings-actions">
+              <button className="btn btn-primary" type="button" onClick={() => onCloudSyncNow?.()}>
+                Force Sync-Check
+              </button>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <strong>Download All Tracks From Cloud</strong>
+                <span className="settings-muted">
+                  Descarga automáticamente toda tu música subida a este dispositivo. Una vez descargadas,
+                  las pistas cargan más rápido y se pueden exportar.
+                </span>
+              </div>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={downloadAllCloud}
+                  onChange={(e) => {
+                    const next = e.target.checked
+                    // Revert visual toggle until the user confirms.
+                    e.target.checked = downloadAllCloud
+                    setCloudDownloadDialog(next ? 'on' : 'off')
+                  }}
+                />
+                <span />
+              </label>
+            </div>
+
+            {cloudDownloadDialog ? (
+              <div className="modal-backdrop" onClick={() => setCloudDownloadDialog(null)}>
+                <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+                  <h3>
+                    {cloudDownloadDialog === 'on'
+                      ? 'Descargar todas las pistas desde la nube'
+                      : 'Detener y eliminar descargas'}
+                  </h3>
+                  <p className="modal-copy">
+                    {cloudDownloadDialog === 'on'
+                      ? 'Esta acción puede tardar un tiempo en completarse y puede fallar si no hay suficiente espacio en tu disco. Una vez descargadas, tu música estará en la carpeta de descargas de SetForge (Ajustes > Nube > Open Download Folder).'
+                      : 'Las pistas en tu almacenamiento en la nube ya no se descargarán en esta computadora y las descargas existentes se eliminarán.'}
+                  </p>
+                  <div className="modal-actions">
+                    <button
+                      className="btn btn-ghost"
+                      type="button"
+                      onClick={() => setCloudDownloadDialog(null)}
+                    >
+                      CANCELAR
+                    </button>
+                    <button
+                      className={`btn ${cloudDownloadDialog === 'on' ? 'btn-primary' : 'btn-danger'}`}
+                      type="button"
+                      onClick={() => {
+                        const turningOn = cloudDownloadDialog === 'on'
+                        setCloudDownloadDialog(null)
+                        patch({ downloadAllCloudTracks: turningOn })
+                        if (turningOn) {
+                          onDownloadAllCloudTracks?.()
+                        } else {
+                          void onRemoveCloudDownloads?.()
+                        }
+                      }}
+                    >
+                      {cloudDownloadDialog === 'on' ? 'DESCARGAR TODO' : 'APAGAR'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="settings-actions">
+              <button className="btn btn-ghost" type="button" onClick={() => onOpenDownloadFolder?.()}>
+                Open Download Folder
+              </button>
+            </div>
+
+            <p className="settings-status">
+              {cloudStatus?.lastSyncAt ? `Última sincronización: ${cloudStatus.lastSyncAt}` : 'Aún no se ha sincronizado.'}
+              {cloudStatus?.lastError ? ` · Error: ${cloudStatus.lastError}` : ''}
+            </p>
+          </div>
+        )}
       </div>
     </div>
   )
+
+  const [downloadStatus, setDownloadStatus] = useState<{ downloaded: number; pending: number; downloadDir: string } | null>(null)
+  const [downloadBusy, setDownloadBusy] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (section !== 'downloads') return
+    void window.api.cloud.downloadStatus().then(setDownloadStatus).catch(() => {})
+  }, [section])
+
+  const refreshDownloadStatus = async (): Promise<void> => {
+    try { setDownloadStatus(await window.api.cloud.downloadStatus()) } catch { /* ignore */ }
+  }
 
   const downloads = (
     <div className="settings-section">
@@ -593,31 +994,72 @@ export default function SettingsPage({
         <div className="settings-metrics">
           <div>
             <span>Pistas descargadas</span>
-            <strong>0</strong>
+            <strong>{downloadStatus?.downloaded ?? 0}</strong>
+          </div>
+          <div>
+            <span>Pendientes por descargar</span>
+            <strong>{downloadStatus?.pending ?? 0}</strong>
           </div>
         </div>
         <div className="settings-actions">
-          <button className="btn btn-ghost" type="button" onClick={() => onNotify('success', 'Carpeta de descargas: ~/Downloads/SetForge')}>
+          <button className="btn btn-ghost" type="button" onClick={() => void window.api.cloud.openDownloadFolder()}>
             Abrir carpeta de descargas
           </button>
-          <button className="btn btn-ghost" type="button" onClick={() => onNotify('success', 'No hay descargas pendientes.')}>
-            Verificar descargas
+          <button className="btn btn-ghost" type="button" disabled={downloadBusy !== null} onClick={() => void (async () => {
+            setDownloadBusy('verify')
+            try {
+              const r = await window.api.cloud.verifyDownloads()
+              setDownloadStatus(r)
+              onNotify('success', r.pending > 0 ? `${r.pending} pista(s) pendientes de descarga.` : 'No hay descargas pendientes.')
+            } catch (e) { onNotify('error', e instanceof Error ? e.message : 'No se pudo verificar.') }
+            finally { setDownloadBusy(null) }
+          })()}>
+            {downloadBusy === 'verify' ? 'Verificando...' : 'Verificar descargas'}
           </button>
-          <button className="btn btn-ghost" type="button" onClick={() => onNotify('success', 'No se encontraron descargas huérfanas.')}>
-            Eliminar descargas huérfanas
+          <button className="btn btn-ghost" type="button" disabled={downloadBusy !== null} onClick={() => void (async () => {
+            setDownloadBusy('cleanup')
+            try {
+              const r = await window.api.cloud.cleanupOrphanDownloads()
+              await refreshDownloadStatus()
+              onNotify('success', r.removed > 0 ? `${r.removed} archivo(s) huérfano(s) eliminado(s).` : 'No se encontraron descargas huérfanas.')
+            } catch (e) { onNotify('error', e instanceof Error ? e.message : 'No se pudo limpiar.') }
+            finally { setDownloadBusy(null) }
+          })()}>
+            {downloadBusy === 'cleanup' ? 'Limpiando...' : 'Eliminar descargas huérfanas'}
           </button>
-          <button className="btn btn-ghost" type="button" onClick={() => onNotify('success', 'Carpetas de descarga ya están planas.')}>
-            Aplanar carpetas de descarga
+          <button className="btn btn-ghost" type="button" disabled={downloadBusy !== null} onClick={() => void (async () => {
+            setDownloadBusy('flatten')
+            try {
+              const r = await window.api.cloud.flattenDownloads()
+              await refreshDownloadStatus()
+              onNotify('success', r.moved > 0 ? `${r.moved} archivo(s) movido(s) a la carpeta principal.` : 'Carpetas de descarga ya están planas.')
+            } catch (e) { onNotify('error', e instanceof Error ? e.message : 'No se pudo aplanar.') }
+            finally { setDownloadBusy(null) }
+          })()}>
+            {downloadBusy === 'flatten' ? 'Aplanando...' : 'Aplanar carpetas de descarga'}
           </button>
         </div>
         <p className="settings-status">
-          <span className="status-dot" /> No hay descargas en curso
+          <span className="status-dot" /> {downloadStatus ? `Carpeta: ${downloadStatus.downloadDir}` : 'Sin información de descargas'}
         </p>
       </div>
     </div>
   )
 
-  const backups = (
+  const fmtBytes = (bytes: number): string => {
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${bytes} B`
+  }
+  const fmtDate = (iso: string | null): string => {
+    if (!iso) return '—'
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return '—'
+    return d.toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' })
+  }
+
+  const backupsView = (
     <div className="settings-section">
       <div className="settings-panel">
         <h3>Copias de seguridad</h3>
@@ -633,24 +1075,65 @@ export default function SettingsPage({
             <div className="settings-row-text">
               <strong>Tamaño total de la carpeta de copias</strong>
             </div>
-            <span className="settings-muted">0.00 GB</span>
+            <span className="settings-muted">{fmtBytes(backups?.totalBytes ?? 0)}</span>
           </div>
           <div className="settings-row">
             <div className="settings-row-text">
               <strong>Abrir carpeta de copias</strong>
+              {backups?.dir ? <span>{backups.dir}</span> : null}
             </div>
-            <button className="btn btn-ghost btn-small" type="button" onClick={() => onNotify('success', 'Carpeta: ~/SetForge/backups')}>
+            <button className="btn btn-ghost btn-small" type="button" onClick={() => void window.api.backups.openFolder().catch((e) => onNotify('error', e instanceof Error ? e.message : 'No se pudo abrir la carpeta.'))}>
               Abrir
             </button>
           </div>
         </Group>
         <Group title="SetForge — Copia y restauración">
           <div className="settings-actions">
-            <button className="btn btn-primary" type="button" onClick={() => onNotify('success', 'Copia de seguridad creada (simulada).')}>
-              Crear nueva copia
+            <button className="btn btn-primary" type="button" disabled={backupBusy !== null} onClick={() => void (async () => {
+              setBackupBusy('create')
+              try {
+                await window.api.backups.create({ maxBackups: settings.numberOfBackups })
+                await loadBackups()
+                onNotify('success', 'Copia de seguridad creada.')
+              } catch (e) { onNotify('error', e instanceof Error ? e.message : 'No se pudo crear la copia.') }
+              finally { setBackupBusy(null) }
+            })()}>
+              {backupBusy === 'create' ? 'Creando...' : 'Crear nueva copia'}
             </button>
           </div>
-          <p className="settings-status">No se encontraron copias.</p>
+          {!backups || backups.items.length === 0 ? (
+            <p className="settings-status">No se encontraron copias.</p>
+          ) : (
+            <div className="backup-list">
+              {backups.items.map((item) => (
+                <div className="backup-row" key={item.name}>
+                  <div className="backup-meta">
+                    <strong>{item.name}</strong>
+                    <span>{fmtDate(item.createdAt)} · {fmtBytes(item.size)}</span>
+                  </div>
+                  <div className="backup-actions">
+                    <button className="btn btn-ghost btn-small" type="button" disabled={backupBusy !== null} onClick={() => void (async () => {
+                      if (!window.confirm(`¿Restaurar "${item.name}"? La app recargará la base de datos.`)) return
+                      setBackupBusy(item.name)
+                      try {
+                        await window.api.backups.restore(item.name)
+                        await loadBackups()
+                        onNotify('success', 'Copia restaurada. Reinicia la app para ver todos los cambios.')
+                      } catch (e) { onNotify('error', e instanceof Error ? e.message : 'No se pudo restaurar la copia.') }
+                      finally { setBackupBusy(null) }
+                    })()}>Restaurar</button>
+                    <button className="btn btn-ghost btn-small danger" type="button" disabled={backupBusy !== null} onClick={() => void (async () => {
+                      if (!window.confirm(`¿Eliminar la copia "${item.name}"?`)) return
+                      setBackupBusy(item.name)
+                      try { await window.api.backups.remove(item.name); await loadBackups(); onNotify('success', 'Copia eliminada.') }
+                      catch (e) { onNotify('error', e instanceof Error ? e.message : 'No se pudo eliminar la copia.') }
+                      finally { setBackupBusy(null) }
+                    })()}>Eliminar</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </Group>
       </div>
     </div>
@@ -740,7 +1223,7 @@ export default function SettingsPage({
             <button className="btn btn-ghost btn-small" type="button" onClick={() => onNotify('success', 'Carpeta AppData: ~/.config/SetForge')}>
               Abrir carpeta AppData
             </button>
-            <button className="btn btn-ghost btn-small" type="button" onClick={() => onNotify('success', 'Carpeta de logs: ~/.config/SetForge/logs')}>
+            <button className="btn btn-ghost btn-small" type="button" onClick={() => { void window.api.library.openLogs().catch((e) => onNotify('error', e instanceof Error ? e.message : 'No se pudo abrir la carpeta de registros.')) }}>
               Abrir carpeta de registros
             </button>
             <button className="btn btn-ghost btn-small" type="button" disabled>
@@ -758,7 +1241,7 @@ export default function SettingsPage({
     advanced,
     cloud,
     downloads,
-    backups,
+    backups: backupsView,
     support,
     keyboard,
     reset

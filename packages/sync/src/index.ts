@@ -12,6 +12,7 @@ import {
 import {
   GoogleAuthProvider,
   getAuth,
+  onAuthStateChanged,
   signInWithCredential,
   signInWithEmailAndPassword,
   signOut,
@@ -20,7 +21,7 @@ import {
 
 export const SYNC_BACKEND = 'firebase'
 
-export type SyncEntity = 'track' | 'playlist' | 'cuePoint' | 'setting'
+export type SyncEntity = 'track' | 'playlist' | 'cuePoint' | 'setting' | 'playlistFolder'
 
 export type SyncOperation = 'upsert' | 'delete'
 
@@ -62,6 +63,15 @@ export interface FirebaseSyncConfig {
   appId: string
 }
 
+export interface FirebaseSyncAdapterOptions {
+  /**
+   * Reuse an existing Firebase Auth session (the app's access identity) instead
+   * of creating a private one. When provided, the adapter never signs in or out
+   * by itself: it just follows the session of the owner Auth instance.
+   */
+  auth?: Auth
+}
+
 const SYNC_BATCH_LIMIT = 500
 
 /**
@@ -84,9 +94,12 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   private uid: string | null = null
   private displayNameValue: string | null = null
   private readonly config: FirebaseSyncConfig
+  private readonly externalAuth: Auth | null
+  private unsubscribeAuth: (() => void) | null = null
 
-  constructor(config: FirebaseSyncConfig) {
+  constructor(config: FirebaseSyncConfig, options: FirebaseSyncAdapterOptions = {}) {
     this.config = config
+    this.externalAuth = options.auth ?? null
   }
 
   /** Friendly profile name (when Firebase/Google reports one). */
@@ -94,7 +107,27 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     return this.displayNameValue
   }
 
+  /** Currently authenticated Firebase user id, if any. */
+  get userId(): string | null {
+    return this.uid
+  }
+
   async start(): Promise<void> {
+    if (this.externalAuth) {
+      // Shared (access) session: Firestore reads/writes run as that user.
+      this.auth = this.externalAuth
+      this.app = this.externalAuth.app
+      this.db = getFirestore(this.app)
+      this.uid = this.externalAuth.currentUser?.uid ?? null
+      this.displayNameValue = this.externalAuth.currentUser?.displayName ?? null
+      this.statusValue = 'idle'
+      this.unsubscribeAuth = onAuthStateChanged(this.externalAuth, (user) => {
+        this.uid = user?.uid ?? null
+        this.displayNameValue = user?.displayName ?? null
+      })
+      return
+    }
+
     const existing = getApps().find((app) => app.name === 'setforge-sync')
     this.app =
       existing ??
@@ -109,6 +142,12 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       )
     this.db = getFirestore(this.app)
     this.auth = getAuth(this.app)
+    await new Promise<void>((resolve) => {
+      const unsub = onAuthStateChanged(this.auth as Auth, () => {
+        unsub()
+        resolve()
+      })
+    })
     this.uid = this.auth.currentUser?.uid ?? null
     this.displayNameValue = this.auth.currentUser?.displayName ?? null
     this.statusValue = 'idle'
@@ -117,6 +156,8 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   async stop(): Promise<void> {
     this.unsubscribe?.()
     this.unsubscribe = null
+    this.unsubscribeAuth?.()
+    this.unsubscribeAuth = null
     this.listeners.clear()
     this.uid = null
     this.displayNameValue = null
@@ -182,6 +223,9 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async signIn(email: string, password: string): Promise<string> {
+    if (this.externalAuth) {
+      throw new Error('La sesión la gestiona la cuenta de acceso.')
+    }
     if (!this.auth) throw new Error('Firebase no inicializado.')
     const credential = await signInWithEmailAndPassword(this.auth, email, password)
     this.uid = credential.user.uid
@@ -190,6 +234,9 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async signInWithGoogle(idToken: string): Promise<string> {
+    if (this.externalAuth) {
+      throw new Error('La sesión la gestiona la cuenta de acceso.')
+    }
     if (!this.auth) throw new Error('Firebase no inicializado.')
     if (!idToken) throw new Error('Google no devolvió un token válido.')
     const credential = GoogleAuthProvider.credential(idToken)
@@ -201,7 +248,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
 
   async signOut(): Promise<void> {
     this.uid = null
-    if (!this.auth) return
+    if (!this.auth || this.externalAuth) return
     await signOut(this.auth)
   }
 
