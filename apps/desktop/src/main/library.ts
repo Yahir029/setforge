@@ -8,7 +8,7 @@ import { camelotForKey } from '@setforge/core'
 import type { Track } from '@setforge/core'
 import type { ImportProgress, ImportSummary } from '../shared/ipc'
 import { saveArtworkData } from './artwork'
-import { deleteTrack, hasTrack, upsertTrack } from './db'
+import { getDb, deleteTrack, hasTrack, upsertTrack } from './db'
 import { cloudSync } from './cloud'
 
 export { getArtworkDir } from './artwork'
