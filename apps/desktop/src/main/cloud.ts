@@ -7,6 +7,7 @@ import type { Auth } from 'firebase/auth'
 import type { SyncState } from '@setforge/core'
 import {
   addSyncOutbox,
+  getDb,
   applyRemotePlaylist,
   applyRemotePlaylistFolder,
   applyRemoteTrack,
