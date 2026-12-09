@@ -929,6 +929,9 @@ export default function App(): ReactNode {
 
   useEffect(() => {
     const s = loadSettings()
+    // Asegurarnos de que window.api esté disponible antes de intentar usarlo.
+    // A veces el preload tarda un frame en cargar completamente el API.
+    if (!window.api) return
     void window.api.system
       .setConfirmQuit(s.confirmBeforeQuit)
       .catch(() => {
