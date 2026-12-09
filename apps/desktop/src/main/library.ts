@@ -9,6 +9,7 @@ import type { Track } from '@setforge/core'
 import type { ImportProgress, ImportSummary } from '../shared/ipc'
 import { saveArtworkData } from './artwork'
 import { deleteTrack, hasTrack, upsertTrack } from './db'
+import { cloudSync } from './cloud'
 
 export { getArtworkDir } from './artwork'
 
@@ -336,25 +337,45 @@ export async function importFolder(
 
   await Promise.all(workers)
 
-  if (options?.importFoldersAsPlaylists && importedByPlaylist.size > 0) {
-    const { createPlaylist, addTrackToPlaylist, getPlaylists } = await import('./db')
-    const existing = new Map(getPlaylists().map((p) => [p.name.toLowerCase(), p.id]))
-    for (const [name, trackIds] of importedByPlaylist) {
-      let playlistId = existing.get(name.toLowerCase())
-      if (!playlistId) {
-        const createdId = randomUUID()
-        createPlaylist(createdId, name)
-        existing.set(name.toLowerCase(), createdId)
-        playlistId = createdId
+  // Después de importar, subir versiones ligeras a la nube automáticamente.
+  // Busca tracks que no tengan drive_audio_id aún y los sube con calidad media.
+  const db = getDb()
+  const allTracks = db.prepare(
+    `SELECT id, file_path FROM tracks WHERE file_path IS NOT NULL AND file_path != '' AND drive_audio_id IS NULL LIMIT 100`
+  ).all() as { id: string; file_path: string }[]
+
+  if (allTracks.length > 0) {
+    onProgress?.({
+      phase: 'uploading-to-drive',
+      processed: 0,
+      total: allTracks.length,
+      currentFile: 'Iniciando subida a Drive...'
+    })
+    for (let i = 0; i < allTracks.length; i++) {
+      try {
+        // Subir versión media (192kbps) automáticamente
+        const result = await cloudSync.uploadAudioToDrive(allTracks[i].id, 'medium')
+        if (!result.success) {
+          console.warn('[library] No se pudo subir a Drive', result.error, { trackId: allTracks[i].id })
+        }
+      } catch (err) {
+        console.warn('[library] Error subiendo a Drive', err, { trackId: allTracks[i].id })
       }
-      const finalPlaylistId = playlistId
-      for (const trackId of trackIds) {
-        try { addTrackToPlaylist(finalPlaylistId, trackId) } catch { /* ignore */ }
+      // Actualizar progreso cada 10 tracks
+      if (i % 10 === 0) {
+        onProgress?.({
+          phase: 'uploading-to-drive',
+          processed: i + 1,
+          total: allTracks.length,
+          currentFile: `Subiendo ${allTracks[i].id}...`
+        })
       }
     }
+    // Darle un momento para que los últimos logs aparezcan
+    await new Promise((resolve) => setTimeout(resolve, 1000))
   }
 
-  onProgress({ phase: 'done', processed, total: files.length })
+  onProgress?.({ phase: 'done', processed, total: files.length })
 
   return summary
 }
