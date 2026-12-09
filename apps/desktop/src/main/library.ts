@@ -9,7 +9,7 @@ import type { Track } from '@setforge/core'
 import type { ImportProgress, ImportSummary } from '../shared/ipc'
 import { saveArtworkData } from './artwork'
 import { getDb, deleteTrack, hasTrack, upsertTrack } from './db'
-import { cloudSync } from './cloud'
+import { cloudSync, uploadAudioToDrive } from './cloud'
 
 export { getArtworkDir } from './artwork'
 
@@ -354,7 +354,7 @@ export async function importFolder(
     for (let i = 0; i < allTracks.length; i++) {
       try {
         // Subir versión media (192kbps) automáticamente
-        const result = await cloudSync.uploadAudioToDrive(allTracks[i].id, 'medium')
+        const result = await uploadAudioToDrive(allTracks[i].id, 'medium')
         if (!result.success) {
           console.warn('[library] No se pudo subir a Drive', result.error, { trackId: allTracks[i].id })
         }
