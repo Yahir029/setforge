@@ -1,5 +1,6 @@
 appId: com.setforge.app
 productName: SetForge
+executableName: setforge
 directories:
   output: release
   buildResources: build
@@ -7,12 +8,17 @@ asarUnpack:
   - "**/node_modules/ffmpeg-static/**"
   - out/main/analysisWorker.js
 linux:
+  executableName: setforge
   target:
     - AppImage
   category: AudioVideo
 win:
+  executableName: SetForge
   target:
     - nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
 mac:
   target:
     - dmg
