@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, safeStorage } from 'electron'
+import { DatabaseSync } from 'node:sqlite'
 import type { FirebaseSyncConfig, SyncChange } from '@setforge/sync'
 import { FirebaseSyncAdapter } from '@setforge/sync'
 import type { Auth } from 'firebase/auth'
@@ -799,14 +800,15 @@ export const cloudSync = new CloudSyncService()
  */
 export async function uploadAudioToDrive(
   trackId: string,
-  quality: 'low' | 'medium' | 'high' = 'medium'
+  quality: 'low' | 'medium' | 'high' = 'medium',
+  db?: DatabaseSync
 ): Promise<{ success: boolean; driveFileId?: string }> {
-  const db = getDb()
-  const track = db.prepare('SELECT * FROM tracks WHERE id = ?').get(
+  const database = db ?? getDb()
+  const track = database.prepare('SELECT * FROM tracks WHERE id = ?').get(
     trackId
-  ) as unknown as Track & { filePath: string | null; artworkPath: string | null }
+  ) as unknown as Track & { file_path: string | null; artworkPath: string | null }
 
-  if (!track || !track.filePath) {
+  if (!track || !track.file_path) {
     return { success: false, error: 'Track no encontrado o sin filePath' }
   }
 
@@ -826,7 +828,7 @@ export async function uploadAudioToDrive(
     const ffmpegPath = resolveFfmpegPath()
 
     execSync(
-      `"${ffmpegPath}" -i "${track.filePath}" -vn -ab ${bitrate} -ar 44100 -y "${outputFile}"`,
+      `"${ffmpegPath}" -i "${track.file_path}" -vn -ab ${bitrate} -ar 44100 -y "${outputFile}"`,
       { stdio: 'pipe' }
     )
 

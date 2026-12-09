@@ -354,7 +354,7 @@ export async function importFolder(
     for (let i = 0; i < allTracks.length; i++) {
       try {
         // Subir versión media (192kbps) automáticamente
-        const result = await uploadAudioToDrive(allTracks[i].id, 'medium')
+        const result = await uploadAudioToDrive(allTracks[i].id, 'medium', db)
         if (!result.success) {
           console.warn('[library] No se pudo subir a Drive', result.error, { trackId: allTracks[i].id })
         }
