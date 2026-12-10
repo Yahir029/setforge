@@ -22,7 +22,9 @@ to your DJ software.
   and beat offset, computed by a custom DSP engine in a worker thread.
 - Waveform peaks stored per track and drawn on a canvas with a beat grid.
 - Analyze one track (from the detail drawer) or the whole pending library.
-- Playback of the original file with a seekable waveform and playhead.
+- Playback uses the best available source: the original local file when it
+  exists, or a direct Drive stream for cloud-only tracks (with HTTP Range
+  seeking, no full download).
 - Hot cue points: create at the playhead, jump to a cue, delete.
 - Double-click a track to reveal it in the file manager.
 - **Artwork auto-backfill:** missing covers are searched and assigned automatically
@@ -32,9 +34,14 @@ to your DJ software.
 - Metadata enriched: genre, year, label, album, rating, comments and cover art.
 - Analysis results: BPM, musical key, Camelot, energy, waveform, beat offset.
 - Cloud sync via Firebase: playlists and cue points per user, local-first SQLite outbox.
-- Track files stay local because paths are device-specific.
+- **Cloud audio:** every import uploads a 320 kbps MP3 to Google Drive, inside a
+  visible `SETFORGE` folder (`Music`, `Artwork`, `Waveforms`), one file per track.
+- Cloud-only tracks stream straight from Drive. **Descargar local** downloads
+  them to `SETFORGE/Music`; streaming never writes to disk.
+- **Solo local** removes the local record and deletes the physical file, keeping
+  the Drive copy available for streaming.
 
-![Track detail with waveform and cue points](docs/screenshot.png)
+![Track detail with waveform and cue points](docs/track-detail.png)
 
 ### Analysis engine
 
@@ -51,8 +58,24 @@ SetForge ships its own analysis code — no Essentia or external analysis servic
 ### Cloud sync (Phase 5)
 
 SetForge syncs playlists and cue points per Firebase user, with a local-first
-SQLite outbox and a 60-second background worker. Track files stay local because
-their paths are device-specific.
+SQLite outbox and a 60-second background worker.
+
+Audio is also backed up to Google Drive at **320 kbps** (MP3), inside a visible
+`SETFORGE` folder:
+
+```
+SETFORGE/
+  Music/       Título [id] (320k).mp3
+  Artwork/     carátulas
+  Waveforms/   peaks
+```
+
+The cloud copy is one file per track: legacy uncompressed uploads are removed
+and `drive_file_id` points to the compressed MP3. Tracks that exist only in the
+cloud are streamed on demand; **Descargar local** always downloads them to
+`SETFORGE/Music`, regardless of the original import folder.
+
+![Ajustes › Cuenta: estado de la nube y de la biblioteca](docs/settings.png)
 
 See [docs/FIREBASE_SETUP.md](docs/FIREBASE_SETUP.md) to create the Firebase
 project and configure `apps/desktop/.env`.
