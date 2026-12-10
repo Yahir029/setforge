@@ -2567,17 +2567,21 @@ export function markTrackDriveWaveformId(trackId: string, driveFileId: string): 
 export function getTracksPendingArtworkDownload(limit = 20): Array<{
   id: string
   driveArtworkId: string
+  artworkPath: string | null
   title: string
 }> {
   return getDb()
     .prepare(
-      `SELECT id, drive_artwork_id AS driveArtworkId, title
+      `SELECT id, drive_artwork_id AS driveArtworkId, artwork_path AS artworkPath, title
        FROM tracks
        WHERE drive_artwork_id IS NOT NULL AND drive_artwork_id != ''
-         AND (artwork_path IS NULL OR artwork_path = '')
+         AND (
+           artwork_path IS NULL OR artwork_path = ''
+           OR (artwork_path NOT GLOB '/*' AND artwork_path NOT GLOB '*:*')
+         )
        LIMIT ?`
     )
-    .all(limit) as Array<{ id: string; driveArtworkId: string; title: string }>
+    .all(limit) as Array<{ id: string; driveArtworkId: string; artworkPath: string | null; title: string }>
 }
 
 export function getTracksPendingWaveformDownload(limit = 20): Array<{

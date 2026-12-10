@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, basename } from 'node:path'
-import { app, safeStorage } from 'electron'
+import { app, BrowserWindow, safeStorage } from 'electron'
 import { DatabaseSync } from 'node:sqlite'
 import { resolveFfmpegPath } from './ffmpeg'
 import type { FirebaseSyncConfig, SyncChange } from '@setforge/sync'
@@ -535,6 +535,7 @@ class CloudSyncService {
       const changes = await this.pull()
       result.pulled = changes.length
       this.applyRemoteChanges(changes)
+      if (changes.length > 0) notifyLibraryChanged('cloud-sync')
       this.backfillUnsyncedMetadata()
       this.emitProgress({ phase: 'pushing', pushed: 0, pulled: result.pulled })
       result.pushed = await this.pushPending()
@@ -725,10 +726,16 @@ class CloudSyncService {
 
       // Download artwork
       const artDl = getTracksPendingArtworkDownload(20)
+      let artworkDownloaded = 0
       for (const track of artDl) {
         try {
           const artDir = join(getSetforgeBaseDir(), 'Artwork')
           mkdirSync(artDir, { recursive: true })
+          // Si ya existe el archivo local referenciado, no volver a descargar.
+          if (track.artworkPath && !track.artworkPath.includes('/') && !track.artworkPath.includes(':')) {
+            const existing = join(artDir, track.artworkPath)
+            if (existsSync(existing)) continue
+          }
           for (const name of readdirSync(artDir)) {
             if (name.startsWith(`${track.id}.`)) {
               try { rmSync(join(artDir, name), { force: true }) } catch { /* ignore */ }
@@ -738,15 +745,18 @@ class CloudSyncService {
           const dest = join(artDir, filename)
           await downloadFromDrive(token, track.driveArtworkId, dest)
           setTrackArtworkPath(track.id, filename)
+          artworkDownloaded++
           didWork = true
         } catch (error) {
           if (error instanceof DriveAuthError) { const recovered = await this.recoverDriveAuth(); if (!recovered) return; continue }
           console.warn('[CloudSync] Artwork download failed for track', track.id, error)
         }
       }
+      if (artworkDownloaded > 0) notifyLibraryChanged('artwork')
 
       // Download waveform
       const wfDl = getTracksPendingWaveformDownload(20)
+      let waveformDownloaded = 0
       for (const track of wfDl) {
         try {
           const wfDir = join(getSetforgeBaseDir(), 'Waveforms')
@@ -755,12 +765,14 @@ class CloudSyncService {
           await downloadFromDrive(token, track.driveWaveformId, dest)
           const wf = await import('node:fs/promises').then(fs => fs.readFile(dest, 'utf8'))
           setTrackWaveform(track.id, wf)
+          waveformDownloaded++
           didWork = true
         } catch (error) {
           if (error instanceof DriveAuthError) { const recovered = await this.recoverDriveAuth(); if (!recovered) return; continue }
           console.warn('[CloudSync] Waveform download failed for track', track.id, error)
         }
       }
+      if (waveformDownloaded > 0) notifyLibraryChanged('waveform')
 
       if (!didWork) break
       if (totalQueued > 0) await this.pushPending()
@@ -840,6 +852,12 @@ class CloudSyncService {
 }
 
 export const cloudSync = new CloudSyncService()
+
+function notifyLibraryChanged(reason: string): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send('library:library-changed', reason)
+  }
+}
 
 // Evita que la importación y el sync automático suban la misma pista a la vez.
 const audioUploadsInFlight = new Set<string>()
