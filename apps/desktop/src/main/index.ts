@@ -41,13 +41,13 @@ async function loadRenderer(window: BrowserWindow, login: boolean): Promise<void
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     const url = new URL(process.env['ELECTRON_RENDERER_URL'])
     if (login) url.searchParams.set('window', 'login')
-    void window.loadURL(url.toString())
+    await window.loadURL(url.toString())
     return
   }
   // `http://localhost` is an authorized Firebase domain; `file://` is not,
   // so Google sign-in would fail with `auth/unauthorized-domain`.
   const base = await startRendererServer(join(__dirname, '../renderer'))
-  void window.loadURL(`${base}${rendererQuery(login)}`)
+  await window.loadURL(`${base}${rendererQuery(login)}`)
 }
 
 function configureWindow(window: BrowserWindow): void {
@@ -124,7 +124,10 @@ function createMainWindow(): BrowserWindow {
   })
 
   configureWindow(window)
-  void loadRenderer(window, false)
+  void loadRenderer(window, false).catch((error) => {
+    console.error('[app] No se pudo cargar la ventana principal:', error)
+    dialog.showErrorBox('SetForge no pudo iniciar', String((error as Error)?.stack ?? error))
+  })
   return window
 }
 
@@ -163,7 +166,10 @@ function createLoginWindow(): BrowserWindow {
   })
 
   configureWindow(window)
-  void loadRenderer(window, true)
+  void loadRenderer(window, true).catch((error) => {
+    console.error('[app] No se pudo cargar la ventana de inicio:', error)
+    dialog.showErrorBox('SetForge no pudo iniciar', String((error as Error)?.stack ?? error))
+  })
   return window
 }
 
@@ -217,69 +223,80 @@ app.whenReady().then(async () => {
   logInfo('[app] Starting', { version: app.getVersion(), platform: process.platform })
   electronApp.setAppUserModelId(APP_ID)
 
-  getDb()
-  ensureSetforgeStructure()
-  registerMediaProtocol()
-
-  const firebaseConfig = loadFirebaseConfig()
-  const firebaseReady = hasFirebaseCredentials(firebaseConfig)
-
-  // Restore the Firebase Auth session before deciding which window to show.
   try {
-    await accessAccounts.init(firebaseConfig)
-  } catch (error) {
-    console.error('No se pudo restaurar la sesión de acceso:', error)
-  }
+    logInfo('[app] Opening database')
+    getDb()
+    logInfo('[app] Ensuring folder structure')
+    ensureSetforgeStructure()
+    logInfo('[app] Registering media protocol')
+    registerMediaProtocol()
 
-  setAccessSessionHandler((signedIn) => {
-    if (!signedIn) {
-      void cloudSync.disconnect()
-      showLoginWindow()
-      return
-    }
-    // Access persists. Cloud reconnects automatically only if the user enabled it.
-    if (firebaseReady && cloudSync.isCloudEnabledPreference()) {
-      void cloudSync
-        .start(firebaseConfig, accessAccounts.auth ?? undefined)
-        .catch((error) => {
-          console.error('Cloud sync no disponible:', error)
-        })
-        .finally(() => showMainWindow())
-      return
-    }
-    showMainWindow()
-  })
-  registerIpcHandlers()
+    const firebaseConfig = loadFirebaseConfig()
+    const firebaseReady = hasFirebaseCredentials(firebaseConfig)
 
-  if (firebaseReady && accessAccounts.status().signedIn && cloudSync.isCloudEnabledPreference()) {
-    await cloudSync.start(firebaseConfig, accessAccounts.auth ?? undefined).catch((error) => {
-      console.error('Cloud sync no disponible:', error)
+    // Restore the Firebase Auth session before deciding which window to show.
+    try {
+      logInfo('[app] Initializing access session')
+      await accessAccounts.init(firebaseConfig)
+      logInfo('[app] Access session ready')
+    } catch (error) {
+      console.error('No se pudo restaurar la sesión de acceso:', error)
+    }
+
+    setAccessSessionHandler((signedIn) => {
+      if (!signedIn) {
+        void cloudSync.disconnect()
+        showLoginWindow()
+        return
+      }
+      // Access persists. Cloud reconnects automatically only if the user enabled it.
+      if (firebaseReady && cloudSync.isCloudEnabledPreference()) {
+        void cloudSync
+          .start(firebaseConfig, accessAccounts.auth ?? undefined)
+          .catch((error) => {
+            console.error('Cloud sync no disponible:', error)
+          })
+          .finally(() => showMainWindow())
+        return
+      }
+      showMainWindow()
     })
-  }
+    registerIpcHandlers()
 
-  if (process.platform !== 'darwin') {
-    Menu.setApplicationMenu(null)
-  }
+    if (firebaseReady && accessAccounts.status().signedIn && cloudSync.isCloudEnabledPreference()) {
+      await cloudSync.start(firebaseConfig, accessAccounts.auth ?? undefined).catch((error) => {
+        console.error('Cloud sync no disponible:', error)
+      })
+    }
 
-  app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
-  })
+    if (process.platform !== 'darwin') {
+      Menu.setApplicationMenu(null)
+    }
 
-  if (accessAccounts.status().signedIn) {
-    createMainWindow()
-    scheduleArtworkBackfill()
-  } else {
-    createLoginWindow()
-  }
+    app.on('browser-window-created', (_, window) => {
+      optimizer.watchWindowShortcuts(window)
+    })
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length > 0) return
     if (accessAccounts.status().signedIn) {
       createMainWindow()
+      scheduleArtworkBackfill()
     } else {
       createLoginWindow()
     }
-  })
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length > 0) return
+      if (accessAccounts.status().signedIn) {
+        createMainWindow()
+      } else {
+        createLoginWindow()
+      }
+    })
+  } catch (error) {
+    console.error('[app] Startup failed:', error)
+    dialog.showErrorBox('SetForge no pudo iniciar', String((error as Error)?.stack ?? error))
+    app.quit()
+  }
 })
 
 app.on('before-quit', () => {

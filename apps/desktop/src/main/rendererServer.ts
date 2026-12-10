@@ -67,8 +67,12 @@ export async function startRendererServer(root: string): Promise<string> {
     }
   })
 
-  await new Promise<void>((done) => {
-    httpServer.listen(0, '127.0.0.1', done)
+  await new Promise<void>((resolveListen, rejectListen) => {
+    httpServer.once('error', rejectListen)
+    httpServer.listen(0, '127.0.0.1', () => {
+      httpServer.off('error', rejectListen)
+      resolveListen()
+    })
   })
 
   const address = httpServer.address()

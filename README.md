@@ -8,7 +8,7 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** v0.1.2 — Cloud audio: MP3 320 kbps en Drive, streaming y descargas en `SETFORGE/Music`.
+**Status:** v0.1.3 — Hotfix Windows: migración de DB segura para usuarios de v0.1.1.
 
 ## What works today
 
@@ -85,6 +85,12 @@ Library data lives in the Electron user-data folder:
 - Linux: `~/.config/SetForge/setforge.db`
 - macOS: `~/Library/Application Support/SetForge/setforge.db`
 - Windows: `%APPDATA%\SetForge\setforge.db`
+
+## 📦 Release notes v0.1.3
+
+- **Hotfix Windows:** corrige un fallo al iniciar (`no such column: drive_audio_id`) en bases de datos creadas con v0.1.1.
+- La migración v19 ahora añade las columnas de audio en nube de forma defensiva y solo remapea datos cuando existen.
+- Mejor diagnóstico de arranque: logs por etapa y cuadro de error si falla la carga de la ventana.
 
 ## 📦 Release notes v0.1.2
 

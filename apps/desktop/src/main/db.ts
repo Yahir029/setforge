@@ -381,28 +381,20 @@ function migrate(db: DatabaseSync): void {
   }
 
   if (version < 14) {
-    db.exec(`
-      BEGIN;
-
-      ALTER TABLE tracks ADD COLUMN drive_artwork_id TEXT;
-      ALTER TABLE tracks ADD COLUMN drive_waveform_id TEXT;
-
-      PRAGMA user_version = 13;
-
-      COMMIT;
-    `)
-  }
-
-  if (version < 14) {
-    db.exec(`
-      BEGIN;
-
-      ALTER TABLE tracks ADD COLUMN original_file_path TEXT;
-
-      PRAGMA user_version = 14;
-
-      COMMIT;
-    `)
+    const cols = (db.prepare('PRAGMA table_info(tracks)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+    db.exec('BEGIN')
+    try {
+      if (!cols.includes('drive_artwork_id')) db.exec('ALTER TABLE tracks ADD COLUMN drive_artwork_id TEXT')
+      if (!cols.includes('drive_waveform_id')) db.exec('ALTER TABLE tracks ADD COLUMN drive_waveform_id TEXT')
+      if (!cols.includes('original_file_path')) db.exec('ALTER TABLE tracks ADD COLUMN original_file_path TEXT')
+      db.exec('PRAGMA user_version = 14')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   if (version < 15) {
@@ -464,24 +456,43 @@ function migrate(db: DatabaseSync): void {
   }
 
   if (version < 19) {
-    db.exec(`
-      BEGIN;
+    // Los DBs que vienen de v0.1.1 no tienen estas columnas (la numeración
+    // de migraciones cambió después de v0.1.1). Se añaden de forma defensiva.
+    const cols = (db.prepare('PRAGMA table_info(tracks)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+    const hasDriveAudioId = cols.includes('drive_audio_id')
+    const hasDriveAudioQuality = cols.includes('drive_audio_quality')
 
-      -- Re-subir las copias de nube existentes con la nueva calidad (320 kbps).
-      -- Se conserva el ID anterior en drive_file_id para poder borrar el
-      -- archivo viejo cuando termine la nueva subida.
-      UPDATE tracks
-      SET drive_file_id = drive_audio_id
-      WHERE (drive_file_id IS NULL OR drive_file_id = '')
-        AND drive_audio_id IS NOT NULL
-        AND drive_audio_id != '';
+    db.exec('BEGIN')
+    try {
+      if (!hasDriveAudioQuality) {
+        db.exec('ALTER TABLE tracks ADD COLUMN drive_audio_quality TEXT')
+      }
+      if (!hasDriveAudioId) {
+        db.exec('ALTER TABLE tracks ADD COLUMN drive_audio_id TEXT')
+      }
 
-      UPDATE tracks SET drive_audio_id = NULL, drive_audio_quality = NULL;
+      // Solo remapear si la columna ya existía (había copias comprimidas que
+      // migrar a 320 kbps). En DBs de v0.1.1 no hay nada que remapear.
+      if (hasDriveAudioId) {
+        db.exec(`
+          UPDATE tracks
+          SET drive_file_id = drive_audio_id
+          WHERE (drive_file_id IS NULL OR drive_file_id = '')
+            AND drive_audio_id IS NOT NULL
+            AND drive_audio_id != '';
 
-      PRAGMA user_version = 19;
+          UPDATE tracks SET drive_audio_id = NULL, drive_audio_quality = NULL;
+        `)
+      }
 
-      COMMIT;
-    `)
+      db.exec('PRAGMA user_version = 19')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
   }
 }
 
