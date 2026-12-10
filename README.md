@@ -8,7 +8,7 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** v0.1.1 — Bugfix release: Windows FFmpeg, automatic artwork, faster imports.
+**Status:** v0.1.2 — Cloud audio: MP3 320 kbps en Drive, streaming y descargas en `SETFORGE/Music`.
 
 ## What works today
 
@@ -62,6 +62,16 @@ Library data lives in the Electron user-data folder:
 - Linux: `~/.config/SetForge/setforge.db`
 - macOS: `~/Library/Application Support/SetForge/setforge.db`
 - Windows: `%APPDATA%\SetForge\setforge.db`
+
+## 📦 Release notes v0.1.2
+
+- **Audio en la nube:** cada pista se sube a Google Drive como **MP3 320 kbps** en `SETFORGE/Music`, con un solo archivo por pista (`Título [id] (320k).mp3`).
+- **Sin duplicados:** las copias originales sin comprimir se eliminan automáticamente y `drive_file_id` apunta a la copia comprimida.
+- **Streaming desde Drive:** las pistas que no existen en local se reproducen directamente desde la nube, con soporte de `Range` para adelantar/atrasar y sin descargar el archivo.
+- **Descargas a `SETFORGE/Music`:** “Descargar local” guarda siempre en `SETFORGE/Music`, sin importar la carpeta de importación original. El streaming no escribe nada en disco.
+- **“Solo local” borra el archivo físico:** la pista queda como solo-nube y se conserva la copia de Drive.
+- Migración de base de datos (v19): las copias existentes en 192 kbps se vuelven a subir en 320 kbps.
+- Descarga y subida protegidas contra carreras entre la importación y el sync automático.
 
 ## 📦 Release notes v0.1.1
 

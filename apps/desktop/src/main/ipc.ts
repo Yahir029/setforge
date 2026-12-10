@@ -29,7 +29,7 @@ import type {
 import type { SyncChange } from '@setforge/sync'
 import { accessAccounts } from './access'
 import { analyzeTracks } from './analysis'
-import { cloudSync } from './cloud'
+import { cloudSync, uploadAudioToDrive } from './cloud'
 import { hasFirebaseCredentials, hasGoogleOAuthConfig, loadFirebaseConfig, loadGoogleOAuthConfig } from './cloudConfig'
 import { runtimeSettings } from './runtime'
 import { getLogsDir, logInfo, persistRuntimeSettings } from './logger'
@@ -84,7 +84,6 @@ import {
   closeDb,
   setTrackArtworkPath,
   setTrackWaveform,
-  getTrackOriginalFilePath,
   getTracks,
   removeTrackFromPlaylist,
   setPlaylistFolder,
@@ -856,20 +855,12 @@ export function registerIpcHandlers(): void {
     if (!filePath) {
       if (!track.driveFileId) throw new Error('El track no tiene archivo en la nube.')
       if (!token) throw new Error('Vuelve a iniciar sesión con Google para acceder a Drive.')
+      // Todas las descargas de la nube van a SETFORGE/Music, sin importar
+      // dónde estaba el archivo original.
       const ext = '.mp3'
-      const originalPath = getTrackOriginalFilePath(track.id)
-      let dest = ''
-      if (originalPath) {
-        // Restore the original local location when we know it.
-        dest = originalPath
-        mkdirSync(dirname(dest), { recursive: true })
-      } else {
-        // Canonical cloud-cache location: one physical file per track.
-        // Do NOT mirror playlist/folder structure on disk; playlists are logical.
-        const baseName = [track.artist, track.title].filter(Boolean).join(' - ') || track.title || track.id
-        const uniqueKey = (track.fileHash ?? track.id).slice(0, 12)
-        dest = getCachedAudioPath(track.fileHash ?? track.id, ext, '', `${baseName} [${uniqueKey}]`)
-      }
+      const baseName = [track.artist, track.title].filter(Boolean).join(' - ') || track.title || track.id
+      const uniqueKey = (track.fileHash ?? track.id).slice(0, 12)
+      const dest = getCachedAudioPath(track.fileHash ?? track.id, ext, '', `${baseName} [${uniqueKey}]`)
       await downloadFromDrive(token, track.driveFileId, dest)
       setTrackLocalPath(track.id, dest)
       clearLibraryExclusionsForPath(dest)
@@ -917,14 +908,20 @@ export function registerIpcHandlers(): void {
 
       const track = getTrack(id)
       const hasCloudCopy = Boolean(track?.driveFileId)
+      // En "Solo local" (deleteFile undefined) también se borra el archivo
+      // físico. Las rutas de carpeta envían deleteFile: false explícitamente
+      // porque su opción "Solo de la app" conserva los archivos.
+      const shouldDeleteFile = options.deleteFile !== false
 
-      // "Solo local": if the track has a cloud copy, keep the cloud record and
-      // just clear the local path (preserving original_file_path for restore).
-      // This makes the track reappear as cloud-only on sync and restores to the
-      // original imported folder when downloaded.
-      if (!wantCloud && options.deleteFile !== true && hasCloudCopy) {
+      // "Solo local": si la pista tiene copia en la nube, se conserva el
+      // registro y solo se limpia la ruta local. La pista queda como "solo
+      // nube" y, si se descarga de nuevo, va a SETFORGE/Music.
+      if (!wantCloud && hasCloudCopy) {
         clearTrackLocalPath(id)
         clearSyncOutboxForEntity('track', id)
+        if (shouldDeleteFile && track?.filePath && existsSync(track.filePath)) {
+          await unlink(track.filePath).catch(() => {})
+        }
         return { ok: true, keptCloudOnly: true }
       }
 
@@ -935,7 +932,7 @@ export function registerIpcHandlers(): void {
         clearSyncOutboxForEntity('track', id)
       }
 
-      if (options.deleteFile === true && filePath && existsSync(filePath)) {
+      if (shouldDeleteFile && filePath && existsSync(filePath)) {
         await unlink(filePath).catch(() => {})
       }
 
@@ -1502,7 +1499,7 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle('cloud:upload-audio-to-drive', async (_event, trackId: string, quality?: 'low' | 'medium' | 'high') => {
     try {
-      const result = await cloudSync.uploadAudioToDrive(trackId, quality ?? 'medium')
+      const result = await uploadAudioToDrive(trackId, quality ?? 'high')
       return result
     } catch (error) {
       const message = error instanceof Error ? error.message : 'error desconocido'

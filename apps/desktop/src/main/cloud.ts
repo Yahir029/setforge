@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, basename } from 'node:path'
 import { app, safeStorage } from 'electron'
 import { DatabaseSync } from 'node:sqlite'
+import { resolveFfmpegPath } from './ffmpeg'
 import type { FirebaseSyncConfig, SyncChange } from '@setforge/sync'
 import { FirebaseSyncAdapter } from '@setforge/sync'
 import type { Auth } from 'firebase/auth'
@@ -24,7 +25,8 @@ import {
   getPlaylistSnapshot,
   getTrackSyncSnapshot,
   getTracksMissingFileHash,
-  getTracksPendingDriveUpload,
+  getTracksPendingCompressedUpload,
+  getTracksWithDuplicateDriveFiles,
   getTracksPendingArtworkUpload,
   getTracksPendingWaveformUpload,
   getTracksPendingArtworkDownload,
@@ -43,7 +45,16 @@ import {
   type PlaylistSyncSnapshot,
   type TrackSyncSnapshot
 } from './db'
-import { downloadFromDrive, uploadToDrive, markTrackDriveFileId, DriveAuthError, getSetforgeBaseDir } from './drive'
+import {
+  clearDriveFolderCache,
+  deleteFromDrive,
+  downloadFromDrive,
+  uploadToDrive,
+  markTrackDriveFileId,
+  DriveAuthError,
+  getSetforgeBaseDir,
+  getSetforgeFolderId
+} from './drive'
 import { computeFileHash, getArtworkDir } from './library'
 import { authorizeGoogleDrive, refreshGoogleAccessToken } from './driveAuth'
 import { hasGoogleOAuthConfig, loadGoogleOAuthConfig } from './cloudConfig'
@@ -123,12 +134,17 @@ class CloudSyncService {
   private driveAccessToken: string | null = null
   private driveRefreshToken: string | null = null
   private driveTokenExpiresAt: number | null = null
+  private driveScope: string | null = null
   private cloudEmail: string | null = null
   private cloudDisplayName: string | null = null
 
   private syncOptions = { selectiveUpload: false, skipUploadTracks: false }
   setSyncOptions(options: { selectiveUpload?: boolean; skipUploadTracks?: boolean }): void {
     this.syncOptions = { ...this.syncOptions, ...options }
+  }
+
+  isAudioUploadSkipped(): boolean {
+    return this.syncOptions.skipUploadTracks
   }
 
   private prefPath(): string {
@@ -171,6 +187,7 @@ class CloudSyncService {
         accessToken: this.driveAccessToken,
         refreshToken: this.driveRefreshToken,
         expiresAt: this.driveTokenExpiresAt,
+        scope: this.driveScope,
         email: this.cloudEmail,
         displayName: this.cloudDisplayName,
         obtainedAt: Date.now()
@@ -192,6 +209,7 @@ class CloudSyncService {
         accessToken?: unknown
         refreshToken?: unknown
         expiresAt?: unknown
+        scope?: unknown
         email?: unknown
         displayName?: unknown
         obtainedAt?: unknown
@@ -200,10 +218,19 @@ class CloudSyncService {
       const accessToken = typeof raw.accessToken === 'string' && raw.accessToken ? raw.accessToken : null
       const expiresAt = typeof raw.expiresAt === 'number' ? raw.expiresAt : 0
       const obtainedAt = typeof raw.obtainedAt === 'number' ? raw.obtainedAt : 0
+      const scope = typeof raw.scope === 'string' ? raw.scope : ''
+
+      // Sessions created before the visible-Drive change only have the hidden
+      // appDataFolder scope. They cannot write to SETFORGE, so ask to reconnect.
+      if (refreshToken && !/drive\.file|auth\/drive\b/.test(scope)) {
+        this.clearDriveSessionFile()
+        return
+      }
       this.cloudEmail = typeof raw.email === 'string' ? raw.email : null
       this.cloudDisplayName = typeof raw.displayName === 'string' ? raw.displayName : null
       this.driveRefreshToken = refreshToken
       this.driveTokenExpiresAt = expiresAt
+      this.driveScope = scope || null
 
       if (refreshToken) {
         // Refresh token means we can mint a fresh access token anytime.
@@ -251,8 +278,10 @@ class CloudSyncService {
     this.driveAccessToken = null
     this.driveRefreshToken = null
     this.driveTokenExpiresAt = null
+    this.driveScope = null
     this.cloudEmail = null
     this.cloudDisplayName = null
+    clearDriveFolderCache()
     if (message) this.lastError = message
     this.clearDriveSessionFile()
     this.emit()
@@ -355,6 +384,8 @@ class CloudSyncService {
     this.driveAccessToken = driveAccessToken ?? null
     this.driveRefreshToken = null
     this.driveTokenExpiresAt = null
+    this.driveScope = null
+    clearDriveFolderCache()
     this.lastError = null
     const profile = decodeIdTokenProfile(idToken)
     this.cloudEmail = profile.email
@@ -378,6 +409,8 @@ class CloudSyncService {
     this.driveAccessToken = tokens.accessToken
     this.driveRefreshToken = tokens.refreshToken ?? this.driveRefreshToken
     this.driveTokenExpiresAt = tokens.expiresAt
+    this.driveScope = tokens.scope ?? 'https://www.googleapis.com/auth/drive.file'
+    clearDriveFolderCache()
     this.cloudEmail = tokens.email ?? this.cloudEmail
     this.cloudDisplayName = tokens.displayName ?? tokens.email ?? this.cloudDisplayName
     this.lastError = null
@@ -593,38 +626,48 @@ class CloudSyncService {
         }
       }
 
-      // Upload audio
-      const pendingRaw = getTracksPendingDriveUpload(20)
-      const pending = this.syncOptions.skipUploadTracks
+      // Upload compressed audio (one MP3 per track) and clean up legacy
+      // originals so Drive shows a single file per track.
+      const pendingCompressed = this.syncOptions.skipUploadTracks
         ? []
-        : pendingRaw.filter((track) => {
+        : getTracksPendingCompressedUpload(20).filter((track) => {
             if (!this.syncOptions.selectiveUpload) return true
             const snap = getTrackSyncSnapshot(track.id) as any
             return Boolean(snap && (snap.analyzedAt || snap.bpm || snap.musicalKey))
           })
-      if (pending.length > 0) {
+      if (pendingCompressed.length > 0) {
         let uploadDone = 0
         let uploadFailed = 0
-        for (let i = 0; i < pending.length; i++) {
-          const track = pending[i]
-          this.emitProgress({ phase: 'uploading', pushed: 0, pulled: 0, uploadTotal: pending.length, uploadDone, uploadFailed, currentFiles: pending.slice(i, i + 2).map((t) => t.title) })
-          try {
-            const ext = track.filePath.includes('.') ? `.${track.filePath.split('.').pop()}` : ''
-            const name = `${track.fileHash}${ext}`
-            const uploaded = await uploadToDrive(token, track.filePath, name)
-            markTrackDriveFileId(track.id, uploaded.id)
-            const snapshot = getTrackSyncSnapshot(track.id)
-            if (snapshot) addSyncOutbox('track', 'upsert', track.id, snapshot, Date.now())
+        for (let i = 0; i < pendingCompressed.length; i++) {
+          const track = pendingCompressed[i]
+          this.emitProgress({ phase: 'uploading', pushed: 0, pulled: 0, uploadTotal: pendingCompressed.length, uploadDone, uploadFailed, currentFiles: pendingCompressed.slice(i, i + 2).map((t) => t.title) })
+          const result = await uploadAudioToDrive(track.id, 'high')
+          if (result.success) {
             uploadDone += 1
             totalQueued++
             didWork = true
-          } catch (error) {
-            if (error instanceof DriveAuthError) { const recovered = await this.recoverDriveAuth(); if (!recovered) return; continue }
-            console.warn('[CloudSync] Drive upload failed for track', track.id, error)
+          } else {
             uploadFailed += 1
+            console.warn('[CloudSync] Compressed upload failed', track.id, result.error)
+            if (/Drive expiró|Drive no está conectado/i.test(result.error ?? '')) break
           }
         }
-        this.emitProgress({ phase: 'uploading', pushed: 0, pulled: 0, uploadTotal: pending.length, uploadDone, uploadFailed, currentFiles: [] })
+        this.emitProgress({ phase: 'uploading', pushed: 0, pulled: 0, uploadTotal: pendingCompressed.length, uploadDone, uploadFailed, currentFiles: [] })
+      }
+
+      // Remove legacy original uploads that duplicate the compressed copy.
+      const duplicates = getTracksWithDuplicateDriveFiles(20)
+      for (const track of duplicates) {
+        try {
+          await deleteFromDrive(token, track.driveFileId)
+        } catch (error) {
+          if (error instanceof DriveAuthError) { const recovered = await this.recoverDriveAuth(); if (!recovered) return; continue }
+          console.warn('[CloudSync] Could not delete duplicate original from Drive', track.id, error)
+          continue
+        }
+        markTrackDriveFileId(track.id, track.driveAudioId)
+        const snapshot = getTrackSyncSnapshot(track.id)
+        if (snapshot) { addSyncOutbox('track', 'upsert', track.id, snapshot, Date.now()); totalQueued++; didWork = true }
       }
 
       // Upload artwork
@@ -639,7 +682,12 @@ class CloudSyncService {
           if (!artPath || !existsSync(artPath)) continue
           const ext = artPath.includes('.') ? `.${artPath.split('.').pop()}` : '.jpg'
           const name = `${track.fileHash ?? track.id}-art${ext}`
-          const uploaded = await uploadToDrive(token, artPath, name)
+          const uploaded = await uploadToDrive(
+            token,
+            artPath,
+            name,
+            await getSetforgeFolderId(token, 'Artwork')
+          )
           markTrackDriveArtworkId(track.id, uploaded.id)
           const snapshot = getTrackSyncSnapshot(track.id)
           if (snapshot) { addSyncOutbox('track', 'upsert', track.id, snapshot, Date.now()); totalQueued++; didWork = true }
@@ -660,7 +708,12 @@ class CloudSyncService {
           mkdirSync(wfDir, { recursive: true })
           const wfPath = join(wfDir, `${track.fileHash ?? track.id}.json`)
           writeFileSync(wfPath, track.waveform, 'utf8')
-          const uploaded = await uploadToDrive(token, wfPath, `${track.fileHash ?? track.id}-waveform.json`)
+          const uploaded = await uploadToDrive(
+            token,
+            wfPath,
+            `${track.fileHash ?? track.id}-waveform.json`,
+            await getSetforgeFolderId(token, 'Waveforms')
+          )
           markTrackDriveWaveformId(track.id, uploaded.id)
           const snapshot = getTrackSyncSnapshot(track.id)
           if (snapshot) { addSyncOutbox('track', 'upsert', track.id, snapshot, Date.now()); totalQueued++; didWork = true }
@@ -788,91 +841,133 @@ class CloudSyncService {
 
 export const cloudSync = new CloudSyncService()
 
+// Evita que la importación y el sync automático suban la misma pista a la vez.
+const audioUploadsInFlight = new Set<string>()
+
 /**
  * Sube una versión ligera del audio de una pista a Google Drive.
  *
- * Convierte el archivo original a MP3 192kbps usando FFmpeg y sube el resultado.
+ * Convierte el archivo original a MP3 usando FFmpeg y sube el resultado.
  * Esto permite acceder a la biblioteca desde cualquier dispositivo con Drive.
  *
  * @param trackId ID de la pista en la base de datos local
- * @param quality Calidad del archivo subido: 'low' (128kbps), 'medium' (192kbps), 'high' (256kbps)
+ * @param quality Calidad del archivo subido: 'low' (128kbps), 'medium' (192kbps), 'high' (320kbps)
  * @returns Objeto con éxito y el driveFileId, o error
  */
 export async function uploadAudioToDrive(
   trackId: string,
-  quality: 'low' | 'medium' | 'high' = 'medium',
+  quality: 'low' | 'medium' | 'high' = 'high',
   db?: DatabaseSync
-): Promise<{ success: boolean; driveFileId?: string }> {
+): Promise<{ success: boolean; driveFileId?: string; error?: string }> {
   const database = db ?? getDb()
-  const track = database.prepare('SELECT * FROM tracks WHERE id = ?').get(
-    trackId
-  ) as unknown as Track & { file_path: string | null; artworkPath: string | null }
+  const track = database
+    .prepare('SELECT id, title, file_path, drive_file_id FROM tracks WHERE id = ?')
+    .get(trackId) as
+    | { id: string; title: string | null; file_path: string | null; drive_file_id: string | null }
+    | undefined
 
   if (!track || !track.file_path) {
     return { success: false, error: 'Track no encontrado o sin filePath' }
   }
+  if (!existsSync(track.file_path)) {
+    return { success: false, error: 'El archivo de audio ya no existe en disco' }
+  }
+
+  const token = await cloudSync.getValidDriveAccessToken()
+  if (!token) {
+    return { success: false, error: 'Google Drive no está conectado' }
+  }
+  if (audioUploadsInFlight.has(trackId)) {
+    // La importación y el sync automático pueden coincidir con la misma pista.
+    // Esperamos a que la otra subida termine y reutilizamos su resultado.
+    for (let i = 0; i < 120 && audioUploadsInFlight.has(trackId); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    const row = database
+      .prepare('SELECT drive_audio_id FROM tracks WHERE id = ?')
+      .get(trackId) as { drive_audio_id: string | null } | undefined
+    if (row?.drive_audio_id) {
+      return { success: true, driveFileId: row.drive_audio_id }
+    }
+    return { success: false, error: 'La subida simultánea no terminó; se reintentará en el próximo sync.' }
+  }
+  audioUploadsInFlight.add(trackId)
 
   // Determinar bitrate según calidad
-  const bitrateMap: Record<string, string> = {
+  const bitrateMap: Record<typeof quality, string> = {
     low: '128k',
     medium: '192k',
-    high: '256k'
+    high: '320k'
   }
-  const bitrate = bitrateMap[quality]
 
-  const outputFile = `/tmp/opencode/drive-audio-${trackId}.mp3`
+  const outputFile = join(app.getPath('temp'), `setforge-drive-${trackId}-${Date.now()}.mp3`)
 
   try {
     // 1) Convertir con FFmpeg usando el binario ya empaquetado
-    const { execSync } = await import('node:child_process')
+    const { execFileSync } = await import('node:child_process')
     const ffmpegPath = resolveFfmpegPath()
 
-    execSync(
-      `"${ffmpegPath}" -i "${track.file_path}" -vn -ab ${bitrate} -ar 44100 -y "${outputFile}"`,
+    execFileSync(
+      ffmpegPath,
+      ['-i', track.file_path, '-vn', '-ab', bitrateMap[quality], '-ar', '44100', '-y', outputFile],
       { stdio: 'pipe' }
     )
 
-    // 2) Subir a Google Drive usando el adapter
-    const adapter = this.requireAdapter()
-    if (!adapter) {
-      return { success: false, error: 'No hay credenciales de Drive configuradas' }
+    // 2) Subir a Google Drive dentro de SETFORGE/Music (visible en el Drive del usuario)
+    const safeTitle =
+      (track.title ?? basename(track.file_path))
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120) || 'track'
+    const driveFileName = `${safeTitle} [${trackId.slice(0, 6)}] (${bitrateMap[quality]}).mp3`
+
+    const parentId = await getSetforgeFolderId(token, 'Music')
+    const uploaded = await uploadToDrive(token, outputFile, driveFileName, parentId)
+
+    // 3) Eliminar la copia original (sin comprimir) si existía, para no
+    //    duplicar la pista en Drive. La versión comprimida es la oficial.
+    let primaryFileId = uploaded.id
+    if (track.drive_file_id && track.drive_file_id !== uploaded.id) {
+      try {
+        await deleteFromDrive(token, track.drive_file_id)
+      } catch (error) {
+        // Si no se pudo borrar, conservamos el ID viejo para que el sync
+        // vuelva a intentar la limpieza (no dejamos archivos huérfanos).
+        console.warn('[cloud] No se pudo borrar la copia original duplicada', error)
+        primaryFileId = track.drive_file_id
+      }
     }
 
-    // Leer el archivo convertido y subir
-    const fs = await import('node:fs')
-    const fileContent = fs.readFileSync(outputFile)
+    // 4) Guardar IDs y calidad en la BD local. drive_file_id apunta a la copia
+    //    comprimida para que "Descargar local" siga funcionando en otros equipos.
+    database
+      .prepare(
+        'UPDATE tracks SET drive_audio_quality = ?, drive_audio_id = ?, drive_file_id = ?, updated_at = ? WHERE id = ?'
+      )
+      .run(quality, uploaded.id, primaryFileId, new Date().toISOString(), trackId)
 
-    // Nombre amigable para Drive
-    const originalName = track.title.replace(/[^\w\s-] /g, '_') || 'track'
-    const extension = '.mp3'
-    const driveFileName = `${originalName}${extension}`
+    const snapshot = getTrackSyncSnapshot(trackId)
+    if (snapshot) addSyncOutbox('track', 'upsert', trackId, snapshot, Date.now())
 
-    // Subir archivo a Drive (pseudocódigo - adaptar al SDK real de Firebase/Google)
-    // Nota: La subida real depende del SDK de Firebase que estés usando.
-    // Aquí estructuramos la llamada esperada.
-    const { driveFileId } = await adapter.uploadFile(
-      driveFileName,
-      fileContent,
-      'audio/mpeg'
-    )
-
-    // 3) Guardar ID y calidad en la BD local
-    db.prepare(
-      'UPDATE tracks SET drive_audio_quality = ?, drive_audio_id = ? WHERE id = ?'
-    ).run(quality, driveFileId, trackId)
-
-    // 4) Limpiar archivo temporal
-    try {
-      await import('node:fs').then((mod) => mod.unlinkSync(outputFile))
-    } catch {}
-
-    return { success: true, driveFileId }
+    return { success: true, driveFileId: uploaded.id }
   } catch (error) {
+    if (error instanceof DriveAuthError) {
+      await cloudSync.recoverDriveAuth()
+      return { success: false, error: 'La sesión de Google Drive expiró. Vuelve a conectar Drive.' }
+    }
     console.error('[cloud] Error subiendo audio a Drive', error)
-    // Limpiar archivo temporal en error
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : 'error desconocido'
+    }
+  } finally {
+    audioUploadsInFlight.delete(trackId)
+    // 5) Limpiar archivo temporal
     try {
-      await import('node:fs').then((mod) => mod.unlinkSync(outputFile))
-    } catch {}
-    return { success: false, error: error instanceof Error ? error.message : 'error desconocido' }
+      rmSync(outputFile, { force: true })
+    } catch {
+      // Ignorar errores de limpieza.
+    }
   }
 }

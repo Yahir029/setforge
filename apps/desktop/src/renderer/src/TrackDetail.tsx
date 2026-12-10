@@ -564,6 +564,11 @@ export default function TrackDetail({
     const AudioCtor = window.AudioContext
     if (!AudioCtor) return
 
+    // Cloud-only tracks are streamed on demand; decoding them here would fetch
+    // the whole file. Scratch stays silent until the track is downloaded.
+    const localFilePath = detail?.track.id === trackId ? detail.track.filePath : null
+    if (!localFilePath) return
+
     const context = audioContextRef.current ?? new AudioCtor()
     audioContextRef.current = context
 
@@ -586,7 +591,7 @@ export default function TrackDetail({
     return () => {
       cancelled = true
     }
-  }, [trackId])
+  }, [trackId, detail?.track.id, detail?.track.filePath])
 
   // Release audio memory when the player closes or the track changes.
   useEffect(() => {

@@ -4,7 +4,7 @@ import { BrowserWindow } from 'electron'
 
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 const TOKEN_URL = 'https://oauth2.googleapis.com/token'
-const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata'
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 const CALLBACK_PATH = '/oauth2callback'
 
 export interface GoogleDriveTokens {
@@ -13,6 +13,7 @@ export interface GoogleDriveTokens {
   expiresAt: number
   email: string | null
   displayName: string | null
+  scope?: string | null
 }
 
 interface TokenResponse {
@@ -221,7 +222,8 @@ export async function authorizeGoogleDrive(params: {
               refreshToken: token.refresh_token ?? null,
               expiresAt: Date.now() + Math.max(30, (token.expires_in ?? 3600) - 60) * 1000,
               email: typeof profile.email === 'string' ? profile.email : null,
-              displayName: typeof profile.name === 'string' ? profile.name : null
+              displayName: typeof profile.name === 'string' ? profile.name : null,
+              scope: token.scope ?? DRIVE_SCOPE
             })
           } catch (err) {
             res.statusCode = 500

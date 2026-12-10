@@ -10,7 +10,7 @@ import type {
 } from '@setforge/core'
 
 export interface ImportProgress {
-  phase: 'scanning' | 'importing' | 'done'
+  phase: 'scanning' | 'importing' | 'uploading-to-drive' | 'done'
   processed: number
   total: number
   currentFile?: string

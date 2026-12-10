@@ -538,7 +538,7 @@ function TrackDeleteDialog({
   tracks: Track[]
   isCloudSynced: boolean
   onClose: () => void
-  onConfirm: (opts: { cloud: boolean; deleteFile: boolean }) => Promise<void>
+  onConfirm: (opts: { cloud: boolean; deleteFile?: boolean }) => Promise<void>
 }): ReactNode {
   return (
     <DeleteConfirmDialog
@@ -569,7 +569,7 @@ function DeleteConfirmDialog({
   isCloudSynced: boolean
   showFileStep: boolean
   onClose: () => void
-  onConfirm: (opts: { cloud: boolean; deleteFile: boolean }) => Promise<void>
+  onConfirm: (opts: { cloud: boolean; deleteFile?: boolean }) => Promise<void>
 }): ReactNode {
   const [step, setStep] = useState<'choice' | 'cloud-file'>('choice')
   const [cloud, setCloud] = useState(false)
@@ -586,7 +586,7 @@ function DeleteConfirmDialog({
               <button
                 type="button"
                 className="btn btn-ghost"
-                onClick={() => void onConfirm({ cloud: false, deleteFile: false })}
+                onClick={() => void onConfirm({ cloud: false })}
               >
                 Solo local
               </button>
@@ -761,6 +761,7 @@ function ImportProgressCard({ progress }: { progress: ImportProgress }): ReactNo
   const percent =
     progress.total > 0 ? Math.round((progress.processed / progress.total) * 100) : 0
   const scanning = progress.phase === 'scanning'
+  const uploadingToDrive = progress.phase === 'uploading-to-drive'
 
   return (
     <section className="card import-card">
@@ -769,7 +770,9 @@ function ImportProgressCard({ progress }: { progress: ImportProgress }): ReactNo
           <strong>
             {scanning
               ? 'Buscando archivos de audio…'
-              : `Importando ${progress.processed.toLocaleString('es-MX')} / ${progress.total.toLocaleString('es-MX')}`}
+              : uploadingToDrive
+                ? 'Subiendo versiones ligeras a Google Drive…'
+                : `Importando ${progress.processed.toLocaleString('es-MX')} / ${progress.total.toLocaleString('es-MX')}`}
           </strong>
           <span>{progress.currentFile ?? 'Preparando la biblioteca'}</span>
         </div>

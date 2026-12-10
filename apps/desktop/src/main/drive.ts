@@ -41,19 +41,101 @@ async function driveFetch(token: string, url: string, init?: RequestInit): Promi
   return res
 }
 
-export async function findDriveFileByName(token: string, name: string): Promise<DriveFile | null> {
-  const q = encodeURIComponent(`name='${name.replace(/'/g, "\\'")}' and 'appDataFolder' in parents and trashed=false`)
-  const res = await driveFetch(token, `${DRIVE_API}/files?q=${q}&spaces=appDataFolder&fields=files(id,name,size,md5Checksum)`)
+const SETFORGE_FOLDER = 'SETFORGE'
+const driveFolderCache = new Map<string, string>()
+
+function escapeQuery(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+}
+
+export function clearDriveFolderCache(): void {
+  driveFolderCache.clear()
+}
+
+export async function findDriveFolderId(
+  token: string,
+  name: string,
+  parentId: string
+): Promise<string | null> {
+  const q = encodeURIComponent(
+    `name='${escapeQuery(name)}' and mimeType='application/vnd.google-apps.folder' and '${escapeQuery(parentId)}' in parents and trashed=false`
+  )
+  const res = await driveFetch(
+    token,
+    `${DRIVE_API}/files?q=${q}&spaces=drive&fields=files(id,name)&pageSize=10`
+  )
+  const data = (await res.json()) as { files?: DriveFile[] }
+  return data.files?.[0]?.id ?? null
+}
+
+/** Creates (or reuses) a folder and returns its Drive file ID. */
+export async function ensureDriveFolder(
+  token: string,
+  name: string,
+  parentId = 'root'
+): Promise<string> {
+  const cacheKey = `${parentId}/${name}`
+  const cached = driveFolderCache.get(cacheKey)
+  if (cached) return cached
+
+  const existing = await findDriveFolderId(token, name, parentId)
+  if (existing) {
+    driveFolderCache.set(cacheKey, existing)
+    return existing
+  }
+
+  const res = await driveFetch(token, `${DRIVE_API}/files?fields=id,name`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+    body: JSON.stringify({
+      name,
+      mimeType: 'application/vnd.google-apps.folder',
+      parents: [parentId]
+    })
+  })
+  const created = (await res.json()) as DriveFile
+  driveFolderCache.set(cacheKey, created.id)
+  return created.id
+}
+
+/**
+ * Returns the ID of the visible `SETFORGE` folder (or one of its subfolders).
+ * These folders live in the user's regular Drive, not in the hidden appDataFolder.
+ */
+export async function getSetforgeFolderId(token: string, subfolder?: string): Promise<string> {
+  const base = await ensureDriveFolder(token, SETFORGE_FOLDER, 'root')
+  if (!subfolder) return base
+  return ensureDriveFolder(token, subfolder, base)
+}
+
+export async function findDriveFileByName(
+  token: string,
+  name: string,
+  parentId = 'appDataFolder'
+): Promise<DriveFile | null> {
+  const space = parentId === 'appDataFolder' ? 'appDataFolder' : 'drive'
+  const q = encodeURIComponent(
+    `name='${escapeQuery(name)}' and '${escapeQuery(parentId)}' in parents and trashed=false`
+  )
+  const res = await driveFetch(
+    token,
+    `${DRIVE_API}/files?q=${q}&spaces=${space}&fields=files(id,name,size,md5Checksum)`
+  )
   const data = (await res.json()) as { files?: DriveFile[] }
   return data.files?.[0] ?? null
 }
 
-export async function uploadToDrive(token: string, filePath: string, name: string): Promise<DriveFile> {
-  const existing = await findDriveFileByName(token, name)
+export async function uploadToDrive(
+  token: string,
+  filePath: string,
+  name: string,
+  parentId = 'appDataFolder'
+): Promise<DriveFile> {
+  const existing = await findDriveFileByName(token, name, parentId)
   if (existing) return existing
 
   const size = statSync(filePath).size
-  const metadata = { name, parents: ['appDataFolder'] }
+  const metadata = { name, parents: [parentId] }
 
   // Simple multipart upload for <=5MB, resumable for larger files.
   if (size <= 5 * 1024 * 1024) {
@@ -91,8 +173,36 @@ export async function uploadToDrive(token: string, filePath: string, name: strin
   return (await uploadRes.json()) as DriveFile
 }
 
-export async function getDriveStorageQuota(token: string): Promise<{ limitBytes: number | null; usageBytes: number; freeBytes: number | null }> {
-  const res = await driveFetch(token, `${DRIVE_API}/about?fields=storageQuota`)
+export async function deleteFromDrive(token: string, fileId: string): Promise<void> {
+  try {
+    await driveFetch(token, `${DRIVE_API}/files/${encodeURIComponent(fileId)}`, {
+      method: 'DELETE'
+    })
+  } catch (error) {
+    // Already gone is fine (e.g. two tracks sharing the same original file).
+    if (error instanceof Error && /Drive API 404/.test(error.message)) return
+    throw error
+  }
+}
+
+/**
+ * Opens a Drive file for playback. The response is a live stream; a `Range`
+ * header is forwarded so the media element can seek without downloading the
+ * whole file first.
+ */
+export async function streamFromDrive(
+  token: string,
+  fileId: string,
+  range?: string | null
+): Promise<Response> {
+  const headers: Record<string, string> = {}
+  if (range) headers.Range = range
+  return await driveFetch(token, `${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`, {
+    headers
+  })
+}
+
+export async function getDriveStorageQuota(token: string): Promise<{ limitBytes: number | null; usageBytes: number; freeBytes: number | null }> {  const res = await driveFetch(token, `${DRIVE_API}/about?fields=storageQuota`)
   const data = (await res.json()) as { storageQuota?: { limit?: string; usage?: string; usageInDrive?: string } }
   const q = data.storageQuota ?? {}
   const limit = q.limit != null ? Number(q.limit) : null

@@ -462,6 +462,27 @@ function migrate(db: DatabaseSync): void {
       COMMIT;
     `)
   }
+
+  if (version < 19) {
+    db.exec(`
+      BEGIN;
+
+      -- Re-subir las copias de nube existentes con la nueva calidad (320 kbps).
+      -- Se conserva el ID anterior en drive_file_id para poder borrar el
+      -- archivo viejo cuando termine la nueva subida.
+      UPDATE tracks
+      SET drive_file_id = drive_audio_id
+      WHERE (drive_file_id IS NULL OR drive_file_id = '')
+        AND drive_audio_id IS NOT NULL
+        AND drive_audio_id != '';
+
+      UPDATE tracks SET drive_audio_id = NULL, drive_audio_quality = NULL;
+
+      PRAGMA user_version = 19;
+
+      COMMIT;
+    `)
+  }
 }
 
 export function closeDb(): void {
@@ -2459,8 +2480,39 @@ export function getTracksPendingDriveUpload(limit = 20): Array<{
     .all(limit) as Array<{ id: string; filePath: string; fileHash: string; title: string }>
 }
 
-export function getTracksPendingArtworkUpload(limit = 20): Array<{
+export function getTracksPendingCompressedUpload(limit = 20): Array<{
   id: string
+  title: string
+}> {
+  return getDb()
+    .prepare(
+      `SELECT id, title
+       FROM tracks
+       WHERE file_path IS NOT NULL AND file_path != ''
+         AND (drive_audio_id IS NULL OR drive_audio_id = '')
+       LIMIT ?`
+    )
+    .all(limit) as Array<{ id: string; title: string }>
+}
+
+export function getTracksWithDuplicateDriveFiles(limit = 20): Array<{
+  id: string
+  driveFileId: string
+  driveAudioId: string
+}> {
+  return getDb()
+    .prepare(
+      `SELECT id, drive_file_id AS driveFileId, drive_audio_id AS driveAudioId
+       FROM tracks
+       WHERE drive_file_id IS NOT NULL AND drive_file_id != ''
+         AND drive_audio_id IS NOT NULL AND drive_audio_id != ''
+         AND drive_file_id != drive_audio_id
+       LIMIT ?`
+    )
+    .all(limit) as Array<{ id: string; driveFileId: string; driveAudioId: string }>
+}
+
+export function getTracksPendingArtworkUpload(limit = 20): Array<{  id: string
   artworkPath: string
   fileHash: string | null
   title: string

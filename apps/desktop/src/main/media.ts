@@ -3,9 +3,9 @@ import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, isAbsolute, relative, resolve } from 'node:path'
 import { Readable } from 'node:stream'
-import { getDb, getTrack, getTrackCloudRelativePath } from './db'
+import { getTrack } from './db'
 import { cloudSync } from './cloud'
-import { downloadFromDrive, getCachedAudioPath, DriveAuthError } from './drive'
+import { streamFromDrive, DriveAuthError } from './drive'
 import { getArtworkDir } from './library'
 
 const IMAGE_MIME: Record<string, string> = {
@@ -68,59 +68,66 @@ function streamResponse(
   })
 }
 
+async function serveDriveAudio(fileId: string, request: Request): Promise<Response> {
+  const range = request.headers.get('range')
+
+  const open = async (token: string): Promise<Response> => {
+    const upstream = await streamFromDrive(token, fileId, range)
+    const headers = new Headers()
+    for (const name of [
+      'content-type',
+      'content-length',
+      'content-range',
+      'accept-ranges',
+      'etag',
+      'last-modified'
+    ]) {
+      const value = upstream.headers.get(name)
+      if (value) headers.set(name, value)
+    }
+    headers.set('Cache-Control', 'no-store')
+    headers.set('Access-Control-Allow-Origin', '*')
+    return new Response(upstream.body, { status: upstream.status, headers })
+  }
+
+  const token = await cloudSync.getValidDriveAccessToken()
+  if (!token) return new Response('Google Drive no conectado', { status: 401 })
+
+  try {
+    return await open(token)
+  } catch (error) {
+    if (error instanceof DriveAuthError) {
+      const recovered = await cloudSync.recoverDriveAuth()
+      const fresh = recovered ? await cloudSync.getValidDriveAccessToken() : null
+      if (fresh) {
+        try {
+          return await open(fresh)
+        } catch (retryError) {
+          if (retryError instanceof DriveAuthError) {
+            cloudSync.clearDriveAccessToken(
+              `Google Drive: ${retryError.message}. Vuelve a iniciar sesión con Google.`
+            )
+          }
+          return new Response('Google Drive no conectado', { status: 401 })
+        }
+      }
+      return new Response('Google Drive no conectado', { status: 401 })
+    }
+    console.error('[media] No se pudo reproducir desde Drive:', error)
+    return new Response('Drive stream failed', { status: 502 })
+  }
+}
+
 async function serveAudio(trackId: string, request: Request): Promise<Response> {
   const track = getTrack(trackId)
   if (!track) return new Response('Not found', { status: 404 })
 
-  let filePath = track.filePath
+  // Tracks that only exist in the cloud are streamed from Drive on demand.
+  // They are NOT downloaded to disk unless the user explicitly asks for it
+  // ("Descargar local" in the track menu).
+  const filePath = track.filePath
   if ((!filePath || filePath === '') && track.driveFileId) {
-    const token = cloudSync.getDriveAccessToken()
-    if (!token) {
-      return new Response('Google Drive no conectado', { status: 401 })
-    }
-    const ext = '.mp3'
-    const rel = getTrackCloudRelativePath(track.id)
-    const baseName = [track.artist, track.title].filter(Boolean).join(' - ') || track.id
-    const cached = getCachedAudioPath(track.fileHash ?? track.id, ext, rel, baseName)
-    try {
-      await stat(cached)
-      filePath = cached
-    } catch {
-      try {
-        await downloadFromDrive(token, track.driveFileId, cached)
-        filePath = cached
-        getDb()
-          .prepare("UPDATE tracks SET file_path = ?, updated_at = ? WHERE id = ? AND (file_path IS NULL OR file_path = '')")
-          .run(cached, new Date().toISOString(), track.id)
-      } catch (error) {
-        if (error instanceof DriveAuthError) {
-          const recovered = await cloudSync.recoverDriveAuth()
-          if (recovered) {
-            const fresh = cloudSync.getDriveAccessToken()
-            if (fresh) {
-              try {
-                await downloadFromDrive(fresh, track.driveFileId, cached)
-                filePath = cached
-                getDb()
-                  .prepare("UPDATE tracks SET file_path = ?, updated_at = ? WHERE id = ? AND (file_path IS NULL OR file_path = '')")
-                  .run(cached, new Date().toISOString(), track.id)
-              } catch (retryError) {
-                if (retryError instanceof DriveAuthError) {
-                  cloudSync.clearDriveAccessToken(`Google Drive: ${retryError.message}. Vuelve a iniciar sesión con Google.`)
-                }
-                return new Response('Google Drive no conectado', { status: 401 })
-              }
-            } else {
-              return new Response('Google Drive no conectado', { status: 401 })
-            }
-          } else {
-            return new Response('Google Drive no conectado', { status: 401 })
-          }
-        }
-        console.error('[media] No se pudo descargar audio de Drive:', error)
-        return new Response('Download failed', { status: 502 })
-      }
-    }
+    return serveDriveAudio(track.driveFileId, request)
   }
 
   if (!filePath) return new Response('Not found', { status: 404 })

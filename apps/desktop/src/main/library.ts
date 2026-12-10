@@ -268,7 +268,7 @@ export async function importFolder(
   const files = await collectAudioFiles(root)
 
   if (files.length === 0) {
-    throw new Error('No se encontraron archivos de audio en esa carpeta.')
+    throw new Error(`No se encontraron archivos de audio en esa carpeta (${root}).`)
   }
 
   const summary: ImportSummary = {
@@ -339,10 +339,14 @@ export async function importFolder(
 
   // Después de importar, subir versiones ligeras a la nube automáticamente.
   // Busca tracks que no tengan drive_audio_id aún y los sube con calidad media.
+  // Si Drive no está conectado, se omite la subida (los metadatos siguen igual).
   const db = getDb()
-  const allTracks = db.prepare(
-    `SELECT id, file_path FROM tracks WHERE file_path IS NOT NULL AND file_path != '' AND drive_audio_id IS NULL LIMIT 100`
-  ).all() as { id: string; file_path: string }[]
+  const driveToken = await cloudSync.getValidDriveAccessToken()
+  const allTracks = driveToken && !cloudSync.isAudioUploadSkipped()
+    ? (db.prepare(
+        `SELECT id, file_path FROM tracks WHERE file_path IS NOT NULL AND file_path != '' AND drive_audio_id IS NULL LIMIT 100`
+      ).all() as { id: string; file_path: string }[])
+    : []
 
   if (allTracks.length > 0) {
     onProgress?.({
@@ -353,8 +357,8 @@ export async function importFolder(
     })
     for (let i = 0; i < allTracks.length; i++) {
       try {
-        // Subir versión media (192kbps) automáticamente
-        const result = await uploadAudioToDrive(allTracks[i].id, 'medium', db)
+        // Subir versión de alta calidad (320 kbps) automáticamente
+        const result = await uploadAudioToDrive(allTracks[i].id, 'high', db)
         if (!result.success) {
           console.warn('[library] No se pudo subir a Drive', result.error, { trackId: allTracks[i].id })
         }
