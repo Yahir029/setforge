@@ -210,11 +210,22 @@ function Icon({ name, size = 16 }: { name: IconName; size?: number }): ReactNode
   )
 }
 
-function Artwork({ track }: { track: Track }): ReactNode {
+function Artwork({ track, cacheKey }: { track: Track; cacheKey?: string }): ReactNode {
   const [failed, setFailed] = useState(false)
   const url = track.artworkPath
-    ? `setforge-media://artwork/${encodeURIComponent(track.artworkPath)}`
+    ? `setforge-media://artwork/${encodeURIComponent(track.artworkPath)}${cacheKey ? `?v=${encodeURIComponent(cacheKey)}` : ''}`
     : null
+
+  // Reset the error state whenever the cover (or its freshness key) changes,
+  // otherwise a track that previously had no cover keeps showing the
+  // placeholder after analysis downloads one.
+  const prevPathRef = useRef<string | undefined>(track.artworkPath)
+  const prevCacheRef = useRef<string | undefined>(cacheKey)
+  if (prevPathRef.current !== track.artworkPath || prevCacheRef.current !== cacheKey) {
+    prevPathRef.current = track.artworkPath
+    prevCacheRef.current = cacheKey
+    if (failed) setFailed(false)
+  }
 
   if (url && !failed) {
     return <img className="player-art" src={url} alt="" onError={() => setFailed(true)} />
@@ -1115,9 +1126,44 @@ export default function TrackDetail({
     if (musicalKey !== (original.musicalKey ?? '').trim()) manual.musicalKey = musicalKey
     if (infoDraft.energy.trim() !== numberText(original.energy)) manual.energy = energyValue
 
+    // Only send fields that actually changed. `metadata_at` is stamped when a
+    // text/number field is present, and the analysis pass must neither lose
+    // manual edits nor treat unchanged values as a fresh online lookup.
+    const changed: TrackMetaPatch = {}
+    const textField = (key: 'title' | 'artist' | 'album' | 'genre' | 'composer' | 'remixer' | 'grouping' | 'tags' | 'label' | 'comment' | 'musicalKey'): void => {
+      const next = String(infoDraft[key] ?? (key === 'musicalKey' ? '' : '')).trim()
+      const prevKey =
+        key === 'album' ? original.album
+        : key === 'genre' ? original.genre
+        : key === 'title' ? original.title
+        : key === 'artist' ? original.artist
+        : key === 'composer' ? original.composer
+        : key === 'remixer' ? original.remixer
+        : key === 'grouping' ? original.grouping
+        : key === 'tags' ? original.tags
+        : key === 'label' ? original.label
+        : key === 'comment' ? original.comment
+        : original.musicalKey
+      if (next !== (prevKey ?? '').trim()) {
+        if (key === 'musicalKey') changed.musicalKey = next
+        else changed[key] = next
+      }
+    }
+    textField('title'); textField('artist'); textField('album'); textField('genre')
+    textField('composer'); textField('remixer'); textField('grouping'); textField('tags')
+    textField('label'); textField('comment'); textField('musicalKey')
+    if (parseNumber(infoDraft.year) !== (original.year ?? null)) changed.year = parseNumber(infoDraft.year)
+    if (parseNumber(infoDraft.trackNumber) !== (original.trackNumber ?? null)) changed.trackNumber = parseNumber(infoDraft.trackNumber)
+    if (bpmValue !== (original.bpm ?? null)) changed.bpm = bpmValue
+    if (energyValue !== (original.energy ?? null)) changed.energy = energyValue
+    if (infoDraft.rating !== (original.rating ?? 0)) changed.rating = infoDraft.rating
+    if (infoDraft.isFavourite !== Boolean(original.isFavourite)) changed.isFavourite = infoDraft.isFavourite
+
     setSavingInfo(true)
     try {
-      await window.api.library.updateTrackMeta(original.id, patch)
+      if (Object.keys(changed).length > 0) {
+        await window.api.library.updateTrackMeta(original.id, changed)
+      }
       await load(false)
       onChanged()
 
@@ -1726,11 +1772,15 @@ export default function TrackDetail({
     </div>
   )
 
+  const artworkCacheKey = track.artworkPath
+    ? `${track.artworkPath}:${track.analyzedAt ?? track.updatedAt ?? ''}`
+    : undefined
+
   const infoPanel =
     showInfo && infoDraft ? (
       <div className="player-info-panel" onClick={(event) => event.stopPropagation()}>
         <div className="pip-side">
-          <Artwork track={track} />
+          <Artwork track={track} cacheKey={artworkCacheKey} />
           <div className="pip-stars" aria-label={`Rating ${infoDraft.rating} de 5`}>
             {[1, 2, 3, 4, 5].map((star) => (
               <button
@@ -1781,6 +1831,25 @@ export default function TrackDetail({
         </div>
 
         <div className="pip-main">
+          <div className="pip-actions" role="toolbar" aria-label="Acciones de información">
+            <button
+              type="button"
+              className="pip-cancel"
+              disabled={savingInfo}
+              onClick={() => setShowInfo(false)}
+            >
+              Descartar
+            </button>
+            <button
+              type="button"
+              className="pip-save"
+              disabled={savingInfo}
+              onClick={() => void saveInfo()}
+            >
+              {savingInfo ? 'Guardando y analizando…' : 'Guardar y analizar'}
+            </button>
+          </div>
+
           <div className="pip-heading">
             <div>
               <h3>Editar información</h3>
@@ -1913,25 +1982,6 @@ export default function TrackDetail({
           <div className="pip-path" title={track.filePath ?? undefined}>
             <span>Archivo</span>
             <code>{track.filePath ?? 'En la nube'}</code>
-          </div>
-
-          <div className="pip-actions">
-            <button
-              type="button"
-              className="pip-cancel"
-              disabled={savingInfo}
-              onClick={() => setShowInfo(false)}
-            >
-              Descartar
-            </button>
-            <button
-              type="button"
-              className="pip-save"
-              disabled={savingInfo}
-              onClick={() => void saveInfo()}
-            >
-              {savingInfo ? 'Guardando y analizando…' : 'Guardar y analizar'}
-            </button>
           </div>
         </div>
       </div>

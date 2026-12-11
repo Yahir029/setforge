@@ -8,7 +8,7 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** v0.1.4 — Smart Playlists con todas las reglas combinadas, panel de info editable con re-análisis y reproductor más bajo.
+**Status:** v0.1.5 — Panel de info con botones arriba y actualización real de metadatos tras guardar.
 
 ## What works today
 
@@ -91,6 +91,13 @@ Library data lives in the Electron user-data folder:
 - Linux: `~/.config/SetForge/setforge.db`
 - macOS: `~/Library/Application Support/SetForge/setforge.db`
 - Windows: `%APPDATA%\SetForge\setforge.db`
+
+## 📦 Release notes v0.1.5
+
+- **Botones de Descartar y Guardar y analizar:** ahora están fijos arriba del panel (antes quedaban al final tras hacer scroll) para estar siempre visibles.
+- **Actualización real de metadatos tras guardar:** al guardar cambios, la pista se vuelve a analizar y los campos editados (artwork, género, artista, álbum, tiempo, BPM, clave, rating, año y comentarios) se actualizan en la tabla solo si es necesario, sin sobrescribir valores manuales innecesariamente.
+- **Corrección de artwork:** la carátula se actualiza correctamente tras el re-análisis, incluso si previamente no tenía carátula o estaba en estado de error.
+- Smart Playlists: evaluación correcta de reglas combinadas (Match All/Any), soporte para Energy como regla numérica, listas de texto `In`/`Not In`, y compatibilidad con reglas antiguas sin `match`.
 
 ## 📦 Release notes v0.1.4
 

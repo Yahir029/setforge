@@ -4640,6 +4640,12 @@ button {
   scrollbar-width: thin;
 }
 
+.player-info-panel {
+  /* Actions bar is pinned to the TOP of the panel (not the bottom of the
+     scrollable form) so Descartar / Guardar are always visible. */
+  grid-template-rows: auto 1fr;
+}
+
 .pip-side {
   display: flex;
   flex-direction: column;
@@ -4851,14 +4857,14 @@ button {
 
 .pip-actions {
   position: sticky;
-  bottom: -16px;
+  top: 0;
   z-index: 2;
   display: flex;
   justify-content: flex-end;
   gap: 9px;
-  margin: 0 -18px -16px;
+  margin: 0 -18px 12px;
   padding: 10px 18px 8px;
-  background: linear-gradient(180deg, rgba(10, 13, 19, 0), rgba(10, 13, 19, 0.96) 38%);
+  background: linear-gradient(180deg, rgba(10, 13, 19, 0.96), rgba(10, 13, 19, 0) 38%);
 }
 
 .pip-cancel,
@@ -4899,6 +4905,7 @@ button {
 @media (max-width: 1120px) {
   .player-info-panel {
     grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
   }
 
   .pip-side {

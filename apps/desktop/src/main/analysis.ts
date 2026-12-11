@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { AnalysisResult } from '@setforge/audio'
 import type { AnalysisProgress, AnalysisSummary } from '../shared/ipc'
-import { getTracksForAnalysis, getTracksMissingMetadata, saveAnalysis } from './db'
+import { getTracksForAnalysis, getTracksForMetadataRefresh, getTracksMissingMetadata, saveAnalysis } from './db'
 import { resolveFfmpegPath, unpackedPath } from './ffmpeg'
 import { logInfo, logWarn } from './logger'
 import { enrichTracksMetadata } from './metadata'
@@ -72,8 +72,16 @@ export async function analyzeTracks(
   options: AnalysisOptions = {}
 ): Promise<AnalysisSummary> {
   const targets = getTracksForAnalysis(ids, force)
+  // An explicit force re-analysis of specific tracks (info panel save) also
+  // completes any still-empty fields — artwork included — without ever
+  // overwriting values the user just typed. A bulk/library pass keeps the
+  // cheaper missing-only behaviour.
   const metadataTargets =
-    options.fetchOnlineMetadata === false ? [] : getTracksMissingMetadata(ids)
+    options.fetchOnlineMetadata === false
+      ? []
+      : ids && ids.length > 0 && force
+        ? getTracksForMetadataRefresh(ids)
+        : getTracksMissingMetadata(ids)
   const summary: AnalysisSummary = {
     total: targets.length,
     analyzed: 0,

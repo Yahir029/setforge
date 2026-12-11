@@ -661,6 +661,37 @@ export function getTracksMissingMetadata(ids: string[] | null): MetadataTrack[] 
     .all(...parameters) as unknown as MetadataTrack[]
 }
 
+/**
+ * Targets for a metadata pass triggered by an explicit re-analysis of
+ * specific tracks (e.g. after the user edits title/artist in the info
+ * panel). Unlike getTracksMissingMetadata this always includes the requested
+ * rows so the enricher can complete ONLY fields that are still empty —
+ * it never overwrites values the user just typed. Artwork lookups stay
+ * throttled by artwork_attempted_at.
+ */
+export function getTracksForMetadataRefresh(ids: string[]): MetadataTrack[] {
+  if (ids.length === 0) return []
+
+  const artThreshold = new Date(Date.now() - ARTWORK_RETRY_AFTER_MS).toISOString()
+  const placeholders = ids.map(() => '?').join(', ')
+  return getDb()
+    .prepare(
+      `${metadataSelect()}
+       WHERE id IN (${placeholders})
+         AND (
+           genre IS NULL OR genre = '' OR
+           year IS NULL OR year <= 0 OR
+           album IS NULL OR album = '' OR
+           label IS NULL OR label = '' OR
+           comment IS NULL OR comment = '' OR
+           ((artwork_path IS NULL OR artwork_path = '') AND
+             (artwork_attempted_at IS NULL OR artwork_attempted_at <= ?))
+         )
+       ORDER BY added_at`
+    )
+    .all(...ids, artThreshold) as unknown as MetadataTrack[]
+}
+
 export function getTracksMissingArtwork(limit = 40): MetadataTrack[] {
   const artThreshold = new Date(Date.now() - ARTWORK_RETRY_AFTER_MS).toISOString()
   return getDb()
@@ -1341,6 +1372,10 @@ export function getTracksForAnalysis(
 export function saveAnalysis(trackId: string, result: AnalysisResult): void {
   const waveform = JSON.stringify(result.waveform.peaks)
   const analyzedAt = new Date().toISOString()
+  const duration =
+    result.duration != null && Number.isFinite(result.duration) && result.duration > 0
+      ? result.duration
+      : null
 
   getDb()
     .prepare(
@@ -1350,6 +1385,7 @@ export function saveAnalysis(trackId: string, result: AnalysisResult): void {
         musical_key = COALESCE(?, musical_key),
         camelot_key = COALESCE(?, camelot_key),
         energy = COALESCE(?, energy),
+        duration = COALESCE(?, duration),
         beat_offset = ?,
         waveform = ?,
         bpm_confidence = ?,
@@ -1364,6 +1400,7 @@ export function saveAnalysis(trackId: string, result: AnalysisResult): void {
       result.musicalKey,
       result.camelot,
       result.energy,
+      duration,
       result.beatOffset,
       waveform,
       result.bpmConfidence,
