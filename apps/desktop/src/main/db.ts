@@ -841,6 +841,37 @@ export function updateTrackMeta(id: string, patch: TrackMetaPatch): void {
     values.push(patch.trackColor ? patch.trackColor : null)
   }
 
+  if (patch.resetDerived) {
+    // Title/artist were corrected — everything fetched online for the old
+    // identity is now suspect (it may belong to a different song). Clear the
+    // derived fields so the next enrichment re-fetches them for the corrected
+    // track. Audio analysis (BPM/key/energy/duration) is untouched.
+    //
+    // A field the user typed in the same save (present in `patch`) is kept:
+    // the value write above already set it, so the NULL below must not erase
+    // it — the WHEN guards skip those columns.
+    sets.push('artwork_path = ?')
+    values.push(null)
+    sets.push('artwork_attempted_at = ?')
+    values.push(null)
+    metadataChanged = true
+
+    const nullify = (column: string, provided: boolean): void => {
+      if (!provided) {
+        sets.push(`${column} = ?`)
+        values.push(null)
+      }
+    }
+    nullify('album', patch.album !== undefined)
+    nullify('album_artist', patch.albumArtist !== undefined)
+    nullify('genre', patch.genre !== undefined)
+    nullify('label', patch.label !== undefined)
+    nullify('comment', patch.comment !== undefined)
+    nullify('year', patch.year !== undefined)
+    nullify('track_number', patch.trackNumber !== undefined)
+    nullify('rating', patch.rating !== undefined)
+  }
+
   if (sets.length === 0) return
 
   const now = new Date().toISOString()

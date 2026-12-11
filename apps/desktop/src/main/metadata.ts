@@ -481,8 +481,16 @@ function localPatchFor(current: MetadataTrack, local: MetadataPatch): MetadataPa
  * Completes a single track. Only missing fields are written, so metadata
  * edited by the user is never overwritten. Cover art is taken from the local
  * file when present, otherwise from Deezer/iTunes.
+ *
+ * With `forceOnline` (the user just corrected the title/artist in the info
+ * panel) the catalogues run FIRST and the local file tags only fill whatever
+ * is still empty afterwards — the file's own tags may be exactly the stale
+ * data that produced the wrong artwork/genre/album in the first place.
  */
-export async function enrichTrackMetadata(trackId: string): Promise<EnrichResult> {
+export async function enrichTrackMetadata(
+  trackId: string,
+  opts?: { forceOnline?: boolean }
+): Promise<EnrichResult> {
   const current = getTrack(trackId) as unknown as (MetadataTrack & { filePath?: string | null }) | undefined
   if (!current) return { metadata: false, artwork: false }
 
@@ -491,10 +499,9 @@ export async function enrichTrackMetadata(trackId: string): Promise<EnrichResult
 
   const needsArtwork = () => !current.artworkPath
   const initialNeedsArtwork = needsArtwork()
-
-  // 1) Fill from local file tags/cover first (works offline and is reliable).
-  if (current.filePath) {
-    const local = await readLocalTags(current.filePath, initialNeedsArtwork)
+  const applyLocal = async (allowPicture: boolean): Promise<void> => {
+    if (!current.filePath) return
+    const local = await readLocalTags(current.filePath, allowPicture)
     if (local.patch) {
       const patch = localPatchFor(current, local.patch)
       if (Object.keys(patch).length > 0) {
@@ -503,7 +510,7 @@ export async function enrichTrackMetadata(trackId: string): Promise<EnrichResult
         metadataChanged = true
       }
     }
-    if (initialNeedsArtwork && local.picture?.data?.length) {
+    if (allowPicture && local.picture?.data?.length) {
       const filename = await saveArtworkData(trackId, local.picture.data, local.picture.format)
       if (filename) {
         current.artworkPath = filename
@@ -512,11 +519,19 @@ export async function enrichTrackMetadata(trackId: string): Promise<EnrichResult
     }
   }
 
+  // 1) Fill from local file tags/cover first (works offline and is reliable).
+  //    Skipped up-front when forceOnline: online results take priority and
+  //    local tags only backfill what the catalogues could not provide.
+  if (!opts?.forceOnline) {
+    await applyLocal(initialNeedsArtwork)
+  }
+
   const artist = usableArtist(current.artist)
   const onlineMetadata = needsOnlineMetadata(current)
   const onlineArtwork = needsArtwork()
 
   if (!onlineMetadata && !onlineArtwork) {
+    if (opts?.forceOnline) await applyLocal(initialNeedsArtwork)
     return { metadata: metadataChanged, artwork: artworkChanged }
   }
 
@@ -561,7 +576,12 @@ export async function enrichTrackMetadata(trackId: string): Promise<EnrichResult
   }
 
   if (onlineArtwork) {
-    const coverUrl = deezer?.coverUrl ?? itunes?.coverUrl
+    // When the artist is known (e.g. the user just corrected it), only accept
+    // covers from a verified match. Accepting a title-only cover here is what
+    // attached another song's artwork in the first place.
+    const deezerCover = deezer && (!artist || deezer.verified) ? deezer.coverUrl : undefined
+    const itunesCover = itunes && (!artist || itunes.verified) ? itunes.coverUrl : undefined
+    const coverUrl = deezerCover ?? itunesCover
     if (coverUrl) {
       const filename = await downloadArtwork(trackId, coverUrl)
       if (filename) {
@@ -574,6 +594,13 @@ export async function enrichTrackMetadata(trackId: string): Promise<EnrichResult
     markArtworkAttempt(trackId)
   }
 
+  // With forceOnline the local tags run last: they only backfill fields the
+  // catalogues could not provide (and the embedded cover when no online
+  // cover was found), never overriding a verified online value.
+  if (opts?.forceOnline) {
+    await applyLocal(!current.artworkPath)
+  }
+
   return { metadata: metadataChanged, artwork: artworkChanged }
 }
 
@@ -584,7 +611,8 @@ export interface MetadataEnrichmentSummary {
 
 export async function enrichTracksMetadata(
   tracks: MetadataTrack[],
-  onProgress?: (index: number, total: number, track: MetadataTrack) => void
+  onProgress?: (index: number, total: number, track: MetadataTrack) => void,
+  opts?: { forceOnline?: boolean }
 ): Promise<MetadataEnrichmentSummary> {
   let metadata = 0
   let artwork = 0
@@ -598,7 +626,7 @@ export async function enrichTracksMetadata(
       if (!track) continue
       onProgress?.(index, tracks.length, track)
       try {
-        const result = await enrichTrackMetadata(track.id)
+        const result = await enrichTrackMetadata(track.id, opts)
         if (result.metadata) metadata += 1
         if (result.artwork) artwork += 1
       } catch (error) {

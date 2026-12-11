@@ -1046,6 +1046,9 @@ export function registerIpcHandlers(): void {
       ;(update as Record<string, unknown>)[field] = value
     }
 
+    if (input.resetDerived === true) {
+      update.resetDerived = true
+    }
     updateTrackMeta(id, update)
     return { ok: true }
   })
@@ -1082,7 +1085,7 @@ export function registerIpcHandlers(): void {
     async (event, ids: unknown, force: unknown, options: unknown) => {
       const trackIds = parseTrackIds(ids)
       const sender = event.sender
-      const opts = (options ?? {}) as { simultaneousAnalysis?: number; bpmDetectionRange?: string; keyAnalysis?: string; autoAddCueOnFirstBeat?: boolean; fetchOnlineMetadata?: boolean }
+      const opts = (options ?? {}) as { simultaneousAnalysis?: number; bpmDetectionRange?: string; keyAnalysis?: string; autoAddCueOnFirstBeat?: boolean; fetchOnlineMetadata?: boolean; resetWrongMetadata?: boolean }
 
       return analyzeTracks(trackIds, force === true, (progress) => {
         if (!sender.isDestroyed()) {

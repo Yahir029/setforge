@@ -1159,6 +1159,16 @@ export default function TrackDetail({
     if (infoDraft.rating !== (original.rating ?? 0)) changed.rating = infoDraft.rating
     if (infoDraft.isFavourite !== Boolean(original.isFavourite)) changed.isFavourite = infoDraft.isFavourite
 
+    // If the user corrected the title or artist, the artwork/genre/album/…
+    // currently stored may come from a different song (fetched online for the
+    // wrong identity). Clear those derived fields in the same save so the
+    // re-analysis re-fetches them for the corrected track. Values typed in
+    // this same panel stay untouched (see the guards in updateTrackMeta).
+    const identityChanged =
+      infoDraft.title.trim() !== (original.title ?? '').trim() ||
+      infoDraft.artist.trim() !== (original.artist ?? '').trim()
+    if (identityChanged) changed.resetDerived = true
+
     setSavingInfo(true)
     try {
       if (Object.keys(changed).length > 0) {
@@ -1167,7 +1177,9 @@ export default function TrackDetail({
       await load(false)
       onChanged()
 
-      const summary = await window.api.library.analyzeTracks([original.id], true)
+      const summary = await window.api.library.analyzeTracks([original.id], true, {
+        resetWrongMetadata: identityChanged
+      })
       if (summary.failed > 0) {
         onError(summary.errors[0] ?? 'No se pudo reanalizar el track.')
       }

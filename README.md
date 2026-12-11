@@ -8,7 +8,7 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** v0.1.5 — Panel de info con botones arriba y actualización real de metadatos tras guardar.
+**Status:** v0.1.6 — Corregir artista/título re-busca los metadatos de la canción correcta.
 
 ## What works today
 
@@ -91,6 +91,10 @@ Library data lives in the Electron user-data folder:
 - Linux: `~/.config/SetForge/setforge.db`
 - macOS: `~/Library/Application Support/SetForge/setforge.db`
 - Windows: `%APPDATA%\SetForge\setforge.db`
+
+## 📦 Release notes v0.1.6
+
+- **Corregir título/artista re-busca la canción correcta:** si una pista no tenía datos y se le completaron metadatos (y carátula) de otra canción, al corregir el nombre o el artista en el panel de información se limpian los datos derivados de la identidad anterior (carátula, género, álbum, artista del álbum, sello, comentarios, año, track # y rating) y se vuelven a buscar en Deezer/iTunes para la canción correcta. Los valores que escribas en ese mismo guardado se conservan, y la carátula solo se acepta de resultados verificados por artista/álbum ya que el artista ahora es conocido.
 
 ## 📦 Release notes v0.1.5
 

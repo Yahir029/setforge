@@ -83,6 +83,7 @@ export interface TrackMetaPatch {
   musicalKey?: string | null
   energy?: number | null
   rating?: number | null
+  resetDerived?: boolean
 }
 
 export interface CuePatch {
@@ -169,7 +170,7 @@ export interface LibraryApi {
   updateTrackMeta(id: string, patch: TrackMetaPatch): Promise<{ ok: boolean }>
   updateTrackBeatgrid(id: string, patch: { bpm?: number | null; beatOffset?: number | null }): Promise<{ ok: boolean }>
   incrementPlayCount(id: string): Promise<{ ok: boolean }>
-  analyzeTracks(ids?: string[] | null, force?: boolean, options?: { simultaneousAnalysis?: number; bpmDetectionRange?: string; keyAnalysis?: string; autoAddCueOnFirstBeat?: boolean; fetchOnlineMetadata?: boolean }): Promise<AnalysisSummary>
+  analyzeTracks(ids?: string[] | null, force?: boolean, options?: { simultaneousAnalysis?: number; bpmDetectionRange?: string; keyAnalysis?: string; autoAddCueOnFirstBeat?: boolean; fetchOnlineMetadata?: boolean; resetWrongMetadata?: boolean }): Promise<AnalysisSummary>
   backfillArtwork(limit?: number): Promise<{ checked: number; metadata: number; artwork: number }>
   addCuePoint(
     trackId: string,

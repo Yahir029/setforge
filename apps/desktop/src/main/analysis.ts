@@ -30,6 +30,10 @@ export interface AnalysisOptions {
   keyAnalysis?: string
   autoAddCueOnFirstBeat?: boolean
   fetchOnlineMetadata?: boolean
+  // The user corrected the title/artist in the info panel: the metadata
+  // fetched online for the old identity is suspect, so the enricher must let
+  // the catalogues win over the (also stale) local file tags.
+  resetWrongMetadata?: boolean
   excludeSeratoCues?: boolean
   excludeDuplicateSeratoMarkers?: boolean
   excludeMikCues?: boolean
@@ -189,15 +193,19 @@ export async function analyzeTracks(
   await Promise.all(workers.map(w => w.worker.terminate()))
 
   if (metadataTargets.length > 0) {
-    const enriched = await enrichTracksMetadata(metadataTargets, (index, total, track) => {
-      onProgress({
-        phase: 'metadata',
-        index,
-        total,
-        trackId: track.id,
-        title: track.title
-      })
-    })
+    const enriched = await enrichTracksMetadata(
+      metadataTargets,
+      (index, total, track) => {
+        onProgress({
+          phase: 'metadata',
+          index,
+          total,
+          trackId: track.id,
+          title: track.title
+        })
+      },
+      { forceOnline: options.resetWrongMetadata === true }
+    )
     summary.metadata = enriched.metadata
     summary.artwork = enriched.artwork
   }
