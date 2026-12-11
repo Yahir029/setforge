@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { formatBpm, formatDuration, formatEnergy } from '@setforge/core'
+import { formatBpm, formatDuration } from '@setforge/core'
 import type { CuePoint, Track } from '@setforge/core'
-import type { TrackDetail as TrackDetailPayload } from '../../shared/ipc'
+import type { TrackDetail as TrackDetailPayload, TrackMetaPatch } from '../../shared/ipc'
 import { loadSettings } from './settings'
 
 const CUE_COLORS = [
@@ -44,6 +44,52 @@ interface TrackDetailProps {
   onError: (message: string) => void
   queue?: string[]
   onSelectTrack?: (id: string) => void
+}
+
+interface InfoDraft {
+  title: string
+  artist: string
+  album: string
+  genre: string
+  composer: string
+  remixer: string
+  grouping: string
+  tags: string
+  label: string
+  comment: string
+  year: string
+  trackNumber: string
+  bpm: string
+  musicalKey: string
+  energy: string
+  rating: number
+  isFavourite: boolean
+}
+
+function numberText(value?: number | null): string {
+  return value == null || !Number.isFinite(value) ? '' : String(value)
+}
+
+function draftForTrack(track: Track): InfoDraft {
+  return {
+    title: track.title,
+    artist: track.artist,
+    album: track.album ?? '',
+    genre: track.genre ?? '',
+    composer: track.composer ?? '',
+    remixer: track.remixer ?? '',
+    grouping: track.grouping ?? '',
+    tags: track.tags ?? '',
+    label: track.label ?? '',
+    comment: track.comment ?? '',
+    year: numberText(track.year),
+    trackNumber: numberText(track.trackNumber),
+    bpm: numberText(track.bpm),
+    musicalKey: track.musicalKey ?? '',
+    energy: numberText(track.energy),
+    rating: track.rating ?? 0,
+    isFavourite: Boolean(track.isFavourite)
+  }
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -212,6 +258,8 @@ export default function TrackDetail({
   const [loopDraftStart, setLoopDraftStart] = useState<number | null>(null)
   const [activeLoopIndex, setActiveLoopIndex] = useState<number | null>(null)
   const [showInfo, setShowInfo] = useState(false)
+  const [infoDraft, setInfoDraft] = useState<InfoDraft | null>(null)
+  const [savingInfo, setSavingInfo] = useState(false)
   const [layout, setLayout] = useState<PlayerLayout>(() => {
     const saved = window.localStorage.getItem('setforge.playerLayout')
     return saved === 'player1' || saved === 'player2' || saved === 'simple' ? saved : 'default'
@@ -292,6 +340,13 @@ export default function TrackDetail({
     // Only refresh when the parent finishes an analysis run.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshKey])
+
+  useEffect(() => {
+    if (showInfo && detail) setInfoDraft(draftForTrack(detail.track))
+    // Reset the form only when opening the panel or switching tracks, never
+    // while the user is typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showInfo, detail?.track.id])
 
   useEffect(() => {
     const element = waveViewportRef.current
@@ -1015,6 +1070,73 @@ export default function TrackDetail({
     }
   }, [analyzing, detail, load, onChanged, onError])
 
+  const updateInfoDraft = useCallback((patch: Partial<InfoDraft>): void => {
+    setInfoDraft((current) => (current ? { ...current, ...patch } : current))
+  }, [])
+
+  const saveInfo = useCallback(async (): Promise<void> => {
+    if (!detail || !infoDraft || savingInfo) return
+    const original = detail.track
+    const parseNumber = (raw: string): number | null => {
+      const trimmed = raw.trim().replace(',', '.')
+      if (trimmed === '') return null
+      const value = Number(trimmed)
+      return Number.isFinite(value) ? value : null
+    }
+
+    const bpmValue = parseNumber(infoDraft.bpm)
+    const energyValue = parseNumber(infoDraft.energy)
+    const musicalKey = infoDraft.musicalKey.trim()
+
+    const patch: TrackMetaPatch = {
+      title: infoDraft.title,
+      artist: infoDraft.artist,
+      album: infoDraft.album,
+      genre: infoDraft.genre,
+      composer: infoDraft.composer,
+      remixer: infoDraft.remixer,
+      grouping: infoDraft.grouping,
+      tags: infoDraft.tags,
+      label: infoDraft.label,
+      comment: infoDraft.comment,
+      year: parseNumber(infoDraft.year),
+      trackNumber: parseNumber(infoDraft.trackNumber),
+      bpm: bpmValue,
+      musicalKey,
+      energy: energyValue,
+      rating: infoDraft.rating,
+      isFavourite: infoDraft.isFavourite
+    }
+
+    // Values edited by hand must win over the detector output after the
+    // re-analysis pass.
+    const manual: TrackMetaPatch = {}
+    if (infoDraft.bpm.trim() !== numberText(original.bpm)) manual.bpm = bpmValue
+    if (musicalKey !== (original.musicalKey ?? '').trim()) manual.musicalKey = musicalKey
+    if (infoDraft.energy.trim() !== numberText(original.energy)) manual.energy = energyValue
+
+    setSavingInfo(true)
+    try {
+      await window.api.library.updateTrackMeta(original.id, patch)
+      await load(false)
+      onChanged()
+
+      const summary = await window.api.library.analyzeTracks([original.id], true)
+      if (summary.failed > 0) {
+        onError(summary.errors[0] ?? 'No se pudo reanalizar el track.')
+      }
+      if (Object.keys(manual).length > 0) {
+        await window.api.library.updateTrackMeta(original.id, manual)
+      }
+      await load(false)
+      onChanged()
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'No se pudieron guardar los cambios.')
+    } finally {
+      setSavingInfo(false)
+    }
+  }, [detail, infoDraft, load, onChanged, onError, savingInfo])
+
   useEffect(() => {
     setMemoryPoints([])
     setLoops([])
@@ -1534,40 +1656,6 @@ export default function TrackDetail({
         </button>
       </div>
 
-      {showInfo ? (
-        <div className="player-info">
-          <span>
-            <em>Género</em> {track.genre ?? '—'}
-          </span>
-          <span title={track.album ?? undefined}>
-            <em>Álbum</em> {track.album ?? '—'}
-          </span>
-          {track.year ? (
-            <span>
-              <em>Año</em> {track.year}
-            </span>
-          ) : null}
-          {track.label ? (
-            <span>
-              <em>Sello</em> {track.label}
-            </span>
-          ) : null}
-          {track.comment ? (
-            <span title={track.comment}>
-              <em>Comentarios</em> {track.comment}
-            </span>
-          ) : null}
-          <span>
-            <em>Energía</em> {formatEnergy(track.energy)}
-          </span>
-          <span>
-            <em>Duración</em> {formatDuration(track.duration)}
-          </span>
-          <span className="player-info-file" title={track.filePath ?? undefined}>
-            {track.filePath ? track.filePath.split('/').pop() : 'En la nube'}
-          </span>
-        </div>
-      ) : null}
     </div>
   )
 
@@ -1638,6 +1726,217 @@ export default function TrackDetail({
     </div>
   )
 
+  const infoPanel =
+    showInfo && infoDraft ? (
+      <div className="player-info-panel" onClick={(event) => event.stopPropagation()}>
+        <div className="pip-side">
+          <Artwork track={track} />
+          <div className="pip-stars" aria-label={`Rating ${infoDraft.rating} de 5`}>
+            {[1, 2, 3, 4, 5].map((star) => (
+              <button
+                key={star}
+                type="button"
+                className={star <= infoDraft.rating ? 'on' : undefined}
+                aria-label={`${star} estrellas`}
+                onClick={() =>
+                  updateInfoDraft({ rating: infoDraft.rating === star ? 0 : star })
+                }
+              >
+                ★
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className={`pip-fav${infoDraft.isFavourite ? ' on' : ''}`}
+            aria-pressed={infoDraft.isFavourite}
+            onClick={() => updateInfoDraft({ isFavourite: !infoDraft.isFavourite })}
+          >
+            <span aria-hidden="true">♥</span> Favorito
+          </button>
+          <dl className="pip-facts">
+            <div>
+              <dt>Duración</dt>
+              <dd>{formatDuration(track.duration)}</dd>
+            </div>
+            <div>
+              <dt>Bitrate</dt>
+              <dd>{track.bitrate ? `${Math.round(track.bitrate)} kbps` : '—'}</dd>
+            </div>
+            <div>
+              <dt>Tamaño</dt>
+              <dd>
+                {track.fileSize ? `${(track.fileSize / (1024 * 1024)).toFixed(1)} MB` : '—'}
+              </dd>
+            </div>
+            <div>
+              <dt>Reproducciones</dt>
+              <dd>{track.playCount ?? 0}</dd>
+            </div>
+            <div>
+              <dt>Analizado</dt>
+              <dd>{track.analyzedAt ? new Date(track.analyzedAt).toLocaleDateString() : 'No'}</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div className="pip-main">
+          <div className="pip-heading">
+            <div>
+              <h3>Editar información</h3>
+              <p>Guarda los cambios y la pista se analizará de nuevo para actualizar BPM, clave y energía.</p>
+            </div>
+            <button
+              type="button"
+              className="pip-close"
+              title="Cerrar información"
+              onClick={() => setShowInfo(false)}
+            >
+              <Icon name="close" size={15} />
+            </button>
+          </div>
+
+          <div className="pip-grid">
+            <label className="span-2">
+              <span>Nombre</span>
+              <input
+                value={infoDraft.title}
+                onChange={(event) => updateInfoDraft({ title: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Artista</span>
+              <input
+                value={infoDraft.artist}
+                onChange={(event) => updateInfoDraft({ artist: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Álbum</span>
+              <input
+                value={infoDraft.album}
+                onChange={(event) => updateInfoDraft({ album: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Compositor</span>
+              <input
+                value={infoDraft.composer}
+                onChange={(event) => updateInfoDraft({ composer: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Remixer</span>
+              <input
+                value={infoDraft.remixer}
+                onChange={(event) => updateInfoDraft({ remixer: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Género</span>
+              <input
+                value={infoDraft.genre}
+                onChange={(event) => updateInfoDraft({ genre: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Sello</span>
+              <input
+                value={infoDraft.label}
+                onChange={(event) => updateInfoDraft({ label: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Agrupación</span>
+              <input
+                value={infoDraft.grouping}
+                onChange={(event) => updateInfoDraft({ grouping: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Tags (separados por coma)</span>
+              <input
+                value={infoDraft.tags}
+                onChange={(event) => updateInfoDraft({ tags: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>BPM</span>
+              <input
+                inputMode="decimal"
+                value={infoDraft.bpm}
+                onChange={(event) => updateInfoDraft({ bpm: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Clave</span>
+              <input
+                placeholder="8A / Am"
+                value={infoDraft.musicalKey}
+                onChange={(event) => updateInfoDraft({ musicalKey: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Energía (0–10)</span>
+              <input
+                inputMode="decimal"
+                value={infoDraft.energy}
+                onChange={(event) => updateInfoDraft({ energy: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Año</span>
+              <input
+                inputMode="numeric"
+                value={infoDraft.year}
+                onChange={(event) => updateInfoDraft({ year: event.target.value })}
+              />
+            </label>
+            <label>
+              <span>Track #</span>
+              <input
+                inputMode="numeric"
+                value={infoDraft.trackNumber}
+                onChange={(event) => updateInfoDraft({ trackNumber: event.target.value })}
+              />
+            </label>
+            <label className="span-2">
+              <span>Comentarios</span>
+              <textarea
+                rows={2}
+                value={infoDraft.comment}
+                onChange={(event) => updateInfoDraft({ comment: event.target.value })}
+              />
+            </label>
+          </div>
+
+          <div className="pip-path" title={track.filePath ?? undefined}>
+            <span>Archivo</span>
+            <code>{track.filePath ?? 'En la nube'}</code>
+          </div>
+
+          <div className="pip-actions">
+            <button
+              type="button"
+              className="pip-cancel"
+              disabled={savingInfo}
+              onClick={() => setShowInfo(false)}
+            >
+              Descartar
+            </button>
+            <button
+              type="button"
+              className="pip-save"
+              disabled={savingInfo}
+              onClick={() => void saveInfo()}
+            >
+              {savingInfo ? 'Guardando y analizando…' : 'Guardar y analizar'}
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null
+
   return (
     <section
       className={`player layout-${layout}`}
@@ -1669,6 +1968,8 @@ export default function TrackDetail({
           {layout === 'default' ? cueBar : null}
         </>
       )}
+
+      {infoPanel}
 
       <audio
         key={track.id}

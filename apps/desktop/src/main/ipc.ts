@@ -24,6 +24,7 @@ import type {
   ExportNowResult,
   LibraryPage,
   TrackDetail,
+  TrackMetaPatch,
   CloudSyncResult
 } from '../shared/ipc'
 import type { SyncChange } from '@setforge/sync'
@@ -982,8 +983,11 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('library:update-track-meta', (_event, id: unknown, patch: unknown) => {
     if (typeof id !== 'string') throw new Error('Track inválido.')
     if (patch == null || typeof patch !== 'object') throw new Error('Cambios inválidos.')
-    const input = patch as { isFavourite?: unknown; trackColor?: unknown; rating?: unknown }
-    const update: { isFavourite?: boolean; trackColor?: string | null; rating?: number | null } = {}
+    if (!getTrack(id)) throw new Error('El track ya no existe en la biblioteca.')
+
+    const input = patch as Record<string, unknown>
+    const update: TrackMetaPatch = {}
+
     if (input.isFavourite !== undefined) {
       if (typeof input.isFavourite !== 'boolean') throw new Error('Favorito inválido.')
       update.isFavourite = input.isFavourite
@@ -992,14 +996,56 @@ export function registerIpcHandlers(): void {
       if (input.trackColor !== null && typeof input.trackColor !== 'string') {
         throw new Error('Color inválido.')
       }
-      update.trackColor = input.trackColor
+      update.trackColor = input.trackColor as string | null
     }
-    if (input.rating !== undefined) {
-      if (input.rating !== null && (typeof input.rating !== 'number' || !Number.isFinite(input.rating))) {
-        throw new Error('Rating inválido.')
+
+    const textFields = [
+      'title',
+      'artist',
+      'album',
+      'albumArtist',
+      'genre',
+      'label',
+      'comment',
+      'composer',
+      'remixer',
+      'grouping',
+      'tags',
+      'kind',
+      'mix',
+      'musicalKey'
+    ] as const
+    for (const field of textFields) {
+      const value = input[field]
+      if (value === undefined) continue
+      if (value !== null && typeof value !== 'string') {
+        throw new Error(`Valor inválido para ${field}.`)
       }
-      update.rating = input.rating === null ? null : Math.max(0, Math.min(5, Math.round(input.rating)))
+      ;(update as Record<string, unknown>)[field] = value
     }
+
+    const numberFields = ['year', 'trackNumber', 'bpm', 'energy', 'rating'] as const
+    for (const field of numberFields) {
+      const value = input[field]
+      if (value === undefined) continue
+      if (value !== null && (typeof value !== 'number' || !Number.isFinite(value))) {
+        throw new Error(`Valor inválido para ${field}.`)
+      }
+      if (field === 'rating' && value !== null) {
+        update.rating = Math.max(0, Math.min(5, Math.round(value as number)))
+        continue
+      }
+      if (field === 'bpm' && value !== null && (value as number) <= 0) {
+        update.bpm = null
+        continue
+      }
+      if (field === 'energy' && value !== null) {
+        update.energy = Math.max(0, Math.min(10, value as number))
+        continue
+      }
+      ;(update as Record<string, unknown>)[field] = value
+    }
+
     updateTrackMeta(id, update)
     return { ok: true }
   })

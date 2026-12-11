@@ -8,7 +8,7 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** v0.1.3 — Hotfix Windows: migración de DB segura para usuarios de v0.1.1.
+**Status:** v0.1.4 — Smart Playlists con todas las reglas combinadas, panel de info editable con re-análisis y reproductor más bajo.
 
 ## What works today
 
@@ -40,6 +40,12 @@ to your DJ software.
   them to `SETFORGE/Music`; streaming never writes to disk.
 - **Solo local** removes the local record and deletes the physical file, keeping
   the Drive copy available for streaming.
+- **Smart Playlists** evaluate every rule combined (Match All / Match Any), including
+  cross-playlist rules such as Not In Playlist.
+- **Editable track info:** the player's info button opens a panel (artwork, rating,
+  favourite, metadata fields and file facts) for the current track. Saving persists
+  the edits and re-runs analysis; values typed by hand (BPM, key, energy) win over
+  the detector output.
 
 ![Track detail with waveform and cue points](docs/track-detail.png)
 
@@ -85,6 +91,13 @@ Library data lives in the Electron user-data folder:
 - Linux: `~/.config/SetForge/setforge.db`
 - macOS: `~/Library/Application Support/SetForge/setforge.db`
 - Windows: `%APPDATA%\SetForge\setforge.db`
+
+## 📦 Release notes v0.1.4
+
+- **Smart Playlists con todas las reglas:** con Match All se cumplen todas las reglas a la vez y con Match Any basta una; ya no se respeta solo la última regla creada. Incluye soporte para el formato antiguo de reglas (array sin `match`), listas de texto con `In`/`Not In` separadas por coma y reglas numéricas de **Energy**.
+- **Panel de información editable:** el botón ⓘ del reproductor abre un panel estilo MIXO por track — carátula, rating por estrellas, favorito, Name, Artist, Album, Composer, Remixer, Grouping, Genre, Label, Tags, BPM, Key, Energy, Year, Track # y Comments — además de duración, bitrate, tamaño, reproducciones, fecha de análisis y ruta del archivo.
+- **Guardar y analizar:** al guardar se persisten todos los metadatos editables (incluido `rating`, que antes se descartaba) y la pista se re-analiza con los nuevos valores; el BPM, la clave y la energía escritos a mano se conservan tras el re-análisis.
+- **Reproductor más bajo:** menor alto (carátula 76→64px, transportes y márgenes reducidos); el ancho no cambia.
 
 ## 📦 Release notes v0.1.3
 

@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from 'react'
 import type { SmartRule, SmartRules } from '../../shared/ipc'
 
-const TEXT_FIELDS = ['Album','Artist','Comments','Composer','Energy','FilePath','Genre','Grouping','Key','Kind','Label','Mix','Name','Not In Playlist','Remixer','Tags']
-const NUM_FIELDS = ['BitRate','BPM','Duration (mins)','PlayCount','Rating','SampleRate','Size (MB)','Year']
+const TEXT_FIELDS = ['Album','Artist','Comments','Composer','FilePath','Genre','Grouping','Key','Kind','Label','Mix','Name','Not In Playlist','Remixer','Tags']
+const NUM_FIELDS = ['BitRate','BPM','Duration (mins)','Energy','PlayCount','Rating','SampleRate','Size (MB)','Year']
 const BOOL_FIELDS = ['Analyzed','Favourite','Orphaned Track']
 const DATE_FIELDS = ['DateAdded']
 const COLOR_FIELDS = ['Color']
 
-const TEXT_OPS = ['Includes','Equal','Not Equal','Not Include','Starts With','Ends With','Exists','In']
+const TEXT_OPS = ['Includes','Equal','Not Equal','Not Include','Starts With','Ends With','Exists','In','Not In']
 const NUM_OPS = ['Greater than','Equal','Less than','Range','Greater than or Equal','Less than or Equal','Not Equal']
 const BOOL_OPS = ['Is']
 const DATE_OPS = ['Greater than','Less than','Equal','Not Equal']

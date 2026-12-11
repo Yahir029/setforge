@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { app } from 'electron'
 import type { AnalysisResult } from '@setforge/audio'
+import { camelotForKey } from '@setforge/core'
 import type {
   CueKind,
   CuePoint,
@@ -12,7 +13,7 @@ import type {
   PlaylistFolderSummary,
   Track
 } from '@setforge/core'
-import type { LibraryFolder } from '../shared/ipc'
+import type { LibraryFolder, TrackMetaPatch } from '../shared/ipc'
 
 const DEVICE_ID = process.env['SETFORGE_DEVICE_ID'] ?? randomUUID()
 
@@ -728,12 +729,78 @@ export function saveTrackMetadata(id: string, patch: MetadataPatch): void {
   }
 }
 
-export function updateTrackMeta(
-  id: string,
-  patch: { isFavourite?: boolean; trackColor?: string | null }
-): void {
+const TRACK_META_TEXT_COLUMNS: Array<[keyof TrackMetaPatch, string]> = [
+  ['album', 'album'],
+  ['albumArtist', 'album_artist'],
+  ['genre', 'genre'],
+  ['label', 'label'],
+  ['comment', 'comment'],
+  ['composer', 'composer'],
+  ['remixer', 'remixer'],
+  ['grouping', 'grouping'],
+  ['tags', 'tags'],
+  ['kind', 'kind'],
+  ['mix', 'mix']
+]
+
+const TRACK_META_NUMBER_COLUMNS: Array<[keyof TrackMetaPatch, string]> = [
+  ['year', 'year'],
+  ['trackNumber', 'track_number'],
+  ['bpm', 'bpm'],
+  ['energy', 'energy'],
+  ['rating', 'rating']
+]
+
+export function updateTrackMeta(id: string, patch: TrackMetaPatch): void {
   const sets: string[] = []
   const values: Array<string | number | null> = []
+  let metadataChanged = false
+
+  if (patch.title !== undefined) {
+    const title = String(patch.title).trim()
+    if (title.length > 0) {
+      sets.push('title = ?')
+      values.push(title)
+      metadataChanged = true
+    }
+  }
+  if (patch.artist !== undefined) {
+    const artist = String(patch.artist).trim()
+    if (artist.length > 0) {
+      sets.push('artist = ?')
+      values.push(artist)
+      metadataChanged = true
+    }
+  }
+
+  for (const [key, column] of TRACK_META_TEXT_COLUMNS) {
+    if (patch[key] === undefined) continue
+    const raw = patch[key]
+    if (raw !== null && typeof raw !== 'string') continue
+    const text = typeof raw === 'string' ? raw.trim() : ''
+    sets.push(`${column} = ?`)
+    values.push(text.length > 0 ? text : null)
+    metadataChanged = true
+  }
+
+  for (const [key, column] of TRACK_META_NUMBER_COLUMNS) {
+    if (patch[key] === undefined) continue
+    const raw = patch[key]
+    if (raw !== null && (typeof raw !== 'number' || !Number.isFinite(raw))) continue
+    sets.push(`${column} = ?`)
+    values.push(raw === null ? null : raw)
+    metadataChanged = true
+  }
+
+  if (patch.musicalKey !== undefined) {
+    const key = typeof patch.musicalKey === 'string' ? patch.musicalKey.trim() : ''
+    sets.push('musical_key = ?')
+    values.push(key.length > 0 ? key : null)
+    sets.push('camelot_key = ?')
+    values.push(key.length > 0 ? camelotForKey(key) : null)
+    metadataChanged = true
+  }
+
   if (patch.isFavourite !== undefined) {
     sets.push('is_favourite = ?')
     values.push(patch.isFavourite ? 1 : 0)
@@ -742,9 +809,15 @@ export function updateTrackMeta(
     sets.push('track_color = ?')
     values.push(patch.trackColor ? patch.trackColor : null)
   }
+
   if (sets.length === 0) return
+
+  const now = new Date().toISOString()
+  if (metadataChanged) sets.push('metadata_at = ?')
   sets.push('updated_at = ?')
-  values.push(new Date().toISOString(), id)
+  if (metadataChanged) values.push(now)
+  values.push(now, id)
+
   getDb().prepare(`UPDATE tracks SET ${sets.join(', ')} WHERE id = ?`).run(...values)
   const snapshot = getTrackSyncSnapshot(id)
   if (snapshot) {
@@ -1391,6 +1464,41 @@ export interface SmartRules {
   rules: SmartRule[]
 }
 
+/**
+ * Accepts the current `{ match, rules }` shape as well as the legacy
+ * array-only payload written by early SetForge builds.
+ */
+export function normalizeSmartRules(input: unknown): SmartRules {
+  if (Array.isArray(input)) {
+    return {
+      match: 'all',
+      rules: input.filter(
+        (rule): rule is SmartRule =>
+          Boolean(rule) && typeof rule === 'object' && typeof (rule as SmartRule).field === 'string'
+      )
+    }
+  }
+
+  if (input && typeof input === 'object') {
+    const source = input as { match?: unknown; matchMode?: unknown; rules?: unknown; conditions?: unknown }
+    const candidate = Array.isArray(source.rules)
+      ? source.rules
+      : Array.isArray(source.conditions)
+        ? source.conditions
+        : []
+    const rawMatch = String(source.match ?? source.matchMode ?? 'all').toLowerCase()
+    return {
+      match: rawMatch === 'any' ? 'any' : 'all',
+      rules: candidate.filter(
+        (rule): rule is SmartRule =>
+          Boolean(rule) && typeof rule === 'object' && typeof (rule as SmartRule).field === 'string'
+      )
+    }
+  }
+
+  return { match: 'all', rules: [] }
+}
+
 interface SmartEvalContext {
   playlistTracks?: Map<string, Set<string>>
   trackPlaylistMembership?: Set<string>
@@ -1419,6 +1527,16 @@ function isMissing(value: any): boolean {
   return value == null || value === '' || (typeof value === 'number' && Number.isNaN(value))
 }
 
+function textList(target: any): string[] {
+  if (Array.isArray(target)) {
+    return target.map((value) => normalizeText(value)).filter((value) => value.length > 0)
+  }
+  return normalizeText(target)
+    .split(/[,;|\n]/)
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0)
+}
+
 function evalTextRule(val: any, op: string, target: any): boolean {
   const s = normalizeText(val)
   if (op === 'Exists') {
@@ -1428,12 +1546,13 @@ function evalTextRule(val: any, op: string, target: any): boolean {
   const t = normalizeText(target)
   if (t.length === 0) return false
   if (op === 'Includes') return s.includes(t)
-  if (op === 'Equal') return s === t
-  if (op === 'Not Equal') return s !== t
+  if (op === 'Equal' || op === 'Is') return s === t
+  if (op === 'Not Equal' || op === 'Is Not') return s !== t
   if (op === 'Not Include') return !s.includes(t)
   if (op === 'Starts With') return s.startsWith(t)
   if (op === 'Ends With') return s.endsWith(t)
-  if (op === 'In') return s.length > 0 && t.includes(s)
+  if (op === 'In') return s.length > 0 && textList(target).includes(s)
+  if (op === 'Not In') return s.length > 0 && !textList(target).includes(s)
   return false
 }
 
@@ -1490,8 +1609,8 @@ function evalDateRule(val: any, op: string, target: any): boolean {
   return false
 }
 
-const TEXT_FIELDS = new Set(['Album','Artist','Comments','Composer','Energy','FilePath','Genre','Grouping','Key','Kind','Label','Mix','Name','Not In Playlist','Remixer','Tags'])
-const NUM_FIELDS = new Set(['BitRate','BPM','Duration (mins)','PlayCount','Rating','SampleRate','Size (MB)','Year'])
+const TEXT_FIELDS = new Set(['Album','Artist','Comments','Composer','FilePath','Genre','Grouping','Key','Kind','Label','Mix','Name','Not In Playlist','Remixer','Tags'])
+const NUM_FIELDS = new Set(['BitRate','BPM','Duration (mins)','Energy','PlayCount','Rating','SampleRate','Size (MB)','Year'])
 const BOOL_FIELDS = new Set(['Analyzed','Favourite','Orphaned Track'])
 const DATE_FIELDS = new Set(['DateAdded'])
 
@@ -1537,18 +1656,24 @@ function evalRule(track: any, rule: SmartRule, ctx?: SmartEvalContext): boolean 
   return false
 }
 
-export function evaluateSmartRules(rules: SmartRules, tracks: any[], ctx?: SmartEvalContext): any[] {
-  if (!rules || !Array.isArray(rules.rules) || rules.rules.length === 0) return []
+export function evaluateSmartRules(rules: SmartRules | unknown, tracks: any[], ctx?: SmartEvalContext): any[] {
+  const normalized = normalizeSmartRules(rules)
+  if (normalized.rules.length === 0) return []
   return tracks.filter((track) => {
-    const results = rules.rules.map((r) => evalRule(track, r, ctx))
-    return rules.match === 'any' ? results.some(Boolean) : results.every(Boolean)
+    const results = normalized.rules.map((r) => evalRule(track, r, ctx))
+    return normalized.match === 'any' ? results.some(Boolean) : results.every(Boolean)
   })
 }
 
 export function getSmartRules(playlistId: string): SmartRules | null {
   const row = getDb().prepare('SELECT smart_rules FROM playlists WHERE id = ? AND is_smart = 1').get(playlistId) as { smart_rules: string | null } | undefined
   if (!row?.smart_rules) return null
-  try { return JSON.parse(row.smart_rules) as SmartRules } catch { return null }
+  try {
+    const parsed = normalizeSmartRules(JSON.parse(row.smart_rules))
+    return parsed.rules.length > 0 ? parsed : null
+  } catch {
+    return null
+  }
 }
 
 export function createSmartPlaylist(id: string, name: string, rules: SmartRules): void {
@@ -1758,11 +1883,11 @@ function buildSmartPlaylistContext(
 
     let rules: SmartRules | null = null
     try {
-      rules = row.smartRules ? (JSON.parse(row.smartRules) as SmartRules) : null
+      rules = row.smartRules ? normalizeSmartRules(JSON.parse(row.smartRules)) : null
     } catch {
       rules = null
     }
-    if (!rules || !Array.isArray(rules.rules) || rules.rules.length === 0) {
+    if (!rules || rules.rules.length === 0) {
       const empty = new Set<string>()
       memo.set(id, empty)
       smartTracks.set(id, [])

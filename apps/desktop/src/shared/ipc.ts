@@ -61,6 +61,30 @@ export interface TrackDetail {
   cuePoints: CuePoint[]
 }
 
+export interface TrackMetaPatch {
+  isFavourite?: boolean
+  trackColor?: string | null
+  title?: string
+  artist?: string
+  album?: string | null
+  albumArtist?: string | null
+  genre?: string | null
+  label?: string | null
+  comment?: string | null
+  composer?: string | null
+  remixer?: string | null
+  grouping?: string | null
+  tags?: string | null
+  kind?: string | null
+  mix?: string | null
+  year?: number | null
+  trackNumber?: number | null
+  bpm?: number | null
+  musicalKey?: string | null
+  energy?: number | null
+  rating?: number | null
+}
+
 export interface CuePatch {
   position?: number
   label?: string
@@ -142,7 +166,7 @@ export interface LibraryApi {
   cloudDeleteTrack(id: string): Promise<{ ok: boolean }>
   clearLocalTrack(id: string): Promise<{ ok: boolean }>
   getTrackDetail(id: string): Promise<TrackDetail>
-  updateTrackMeta(id: string, patch: { isFavourite?: boolean; trackColor?: string | null; rating?: number | null }): Promise<{ ok: boolean }>
+  updateTrackMeta(id: string, patch: TrackMetaPatch): Promise<{ ok: boolean }>
   updateTrackBeatgrid(id: string, patch: { bpm?: number | null; beatOffset?: number | null }): Promise<{ ok: boolean }>
   incrementPlayCount(id: string): Promise<{ ok: boolean }>
   analyzeTracks(ids?: string[] | null, force?: boolean, options?: { simultaneousAnalysis?: number; bpmDetectionRange?: string; keyAnalysis?: string; autoAddCueOnFirstBeat?: boolean; fetchOnlineMetadata?: boolean }): Promise<AnalysisSummary>
