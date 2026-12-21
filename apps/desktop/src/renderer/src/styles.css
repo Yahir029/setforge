@@ -4318,6 +4318,16 @@ button {
 
 /* MIXO-style inline player */
 
+.player-host {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 60vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-color: #2a3042 transparent;
+  scrollbar-width: thin;
+}
+
 .player-host.is-hidden {
   display: none;
 }
@@ -4345,26 +4355,26 @@ button {
 }
 
 .player-top {
-  padding: 8px 16px 0;
+  padding: clamp(6px, 0.7vw, 14px) clamp(12px, 1.15vw, 26px) 0;
 }
 
 .player-head {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: clamp(10px, 1.1vw, 24px);
 }
 
 .player-identity {
   display: flex;
   align-items: center;
   flex: 1;
-  gap: 14px;
+  gap: clamp(10px, 1vw, 22px);
   min-width: 0;
 }
 
 .player-art {
-  width: 64px;
-  height: 64px;
+  width: clamp(48px, 4.4vw, 104px);
+  height: clamp(48px, 4.4vw, 104px);
   flex: none;
   border-radius: 5px;
   background: var(--panel-2);
@@ -4390,7 +4400,7 @@ button {
   max-width: 100%;
   margin: 0;
   overflow: hidden;
-  font-size: 19px;
+  font-size: clamp(15px, 1.4vw, 30px);
   font-weight: 700;
   line-height: 1.15;
   text-overflow: ellipsis;
@@ -4401,7 +4411,7 @@ button {
   margin: 0;
   overflow: hidden;
   color: #c3c7d1;
-  font-size: 13.5px;
+  font-size: clamp(11.5px, 0.95vw, 18px);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4411,7 +4421,7 @@ button {
   display: flex;
   align-items: stretch;
   flex: none;
-  height: 42px;
+  height: clamp(34px, 3vw, 58px);
   overflow: visible;
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -4423,10 +4433,10 @@ button {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 0 14px;
+  padding: 0 clamp(9px, 1vw, 20px);
   border-right: 1px solid var(--border);
   color: #4a4f60;
-  font-size: 14px;
+  font-size: clamp(11px, 0.95vw, 19px);
   line-height: 1;
 }
 
@@ -4438,21 +4448,21 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  min-width: 96px;
-  padding: 0 16px;
+  gap: clamp(4px, 0.5vw, 10px);
+  min-width: clamp(70px, 6.4vw, 136px);
+  padding: 0 clamp(9px, 1.05vw, 22px);
   border-right: 1px solid var(--border);
 }
 
 .player-meta-box strong {
-  font-size: 14px;
+  font-size: clamp(11.5px, 1.05vw, 21px);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .player-meta-box span {
   color: var(--muted);
-  font-size: 11px;
+  font-size: clamp(9px, 0.74vw, 14px);
   font-weight: 600;
 }
 
@@ -4470,12 +4480,12 @@ button {
   align-items: center;
   gap: 8px;
   height: 100%;
-  padding: 0 16px;
+  padding: 0 clamp(9px, 1vw, 22px);
   border: 0;
   border-radius: 0 6px 6px 0;
   background: transparent;
   color: var(--text);
-  font-size: 12px;
+  font-size: clamp(10.5px, 0.85vw, 16px);
   cursor: pointer;
 }
 
@@ -4526,16 +4536,16 @@ button {
 .player-transport {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-  padding-bottom: 6px;
+  gap: clamp(4px, 0.45vw, 9px);
+  margin-top: clamp(4px, 0.45vw, 9px);
+  padding-bottom: clamp(4px, 0.45vw, 9px);
 }
 
 .transport-play {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: clamp(32px, 2.6vw, 50px);
+  height: clamp(32px, 2.6vw, 50px);
   flex: none;
   border: 2px solid var(--accent);
   border-radius: 50%;
@@ -4549,16 +4559,34 @@ button {
 }
 
 .transport-btn {
+  position: relative;
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: clamp(30px, 2.5vw, 48px);
+  height: clamp(30px, 2.5vw, 48px);
   flex: none;
   border: 1px solid var(--border-soft);
   border-radius: 7px;
   background: #1a1e27;
   color: #c9cdd7;
   cursor: pointer;
+}
+
+.transport-play svg,
+.transport-btn svg {
+  width: clamp(13px, 1.1vw, 21px);
+  height: clamp(13px, 1.1vw, 21px);
+}
+
+.transport-badge {
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  color: #ffb187;
+  pointer-events: none;
 }
 
 .transport-btn:hover {
@@ -4602,15 +4630,15 @@ button {
 }
 
 .player-volume input {
-  width: 130px;
+  width: clamp(72px, 7vw, 160px);
   accent-color: var(--accent);
 }
 
 .player-close {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: clamp(28px, 2.3vw, 42px);
+  height: clamp(28px, 2.3vw, 42px);
   flex: none;
   margin-left: auto;
   border: 1px solid var(--border-soft);
@@ -4631,7 +4659,7 @@ button {
   display: grid;
   grid-template-columns: 190px minmax(0, 1fr);
   gap: 18px;
-  max-height: 420px;
+  max-height: min(360px, 40vh);
   overflow-y: auto;
   padding: 14px 18px 16px;
   border-top: 1px solid var(--border);
@@ -4928,6 +4956,13 @@ button {
   .pip-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  /* Narrow windows stack side and form. Show the form (and its sticky
+     Descartar / Guardar bar) first so the actions stay reachable without
+     having to scroll past the artwork block. */
+  .pip-main {
+    order: -1;
+  }
 }
 
 /* Waveform stage */
@@ -4944,7 +4979,7 @@ button {
   flex: 1;
   flex-direction: column;
   min-width: 0;
-  padding: 6px 14px 3px;
+  padding: clamp(4px, 0.5vw, 10px) clamp(10px, 1.15vw, 24px) 3px;
 }
 
 .player-overview-row {
@@ -5026,10 +5061,10 @@ button {
 
 .player-wave {
   position: relative;
-  height: 92px;
+  height: clamp(64px, 10vh, 92px);
   margin-top: 6px;
-  margin-right: -14px;
-  margin-left: -14px;
+  margin-right: calc(clamp(10px, 1.15vw, 24px) * -1);
+  margin-left: calc(clamp(10px, 1.15vw, 24px) * -1);
   overflow: hidden;
   border-right: 0;
   border-left: 0;
@@ -5046,7 +5081,7 @@ button {
 .player-wave .wave-canvas {
   display: block;
   width: 100%;
-  height: 92px;
+  height: 100%;
 }
 
 .player-wave .wave-playhead {
@@ -5400,20 +5435,20 @@ button {
 
 @media (max-width: 1280px) {
   .player-meta-box {
-    min-width: 86px;
-    padding: 0 12px;
+    min-width: 74px;
+    padding: 0 clamp(8px, 0.9vw, 13px);
   }
 
   .player-stars {
-    padding: 0 12px;
+    padding: 0 clamp(8px, 0.9vw, 13px);
   }
 
   .player-layout {
-    padding: 0 12px;
+    padding: 0 clamp(8px, 0.9vw, 13px);
   }
 
   .player-volume input {
-    width: 96px;
+    width: clamp(64px, 7vw, 96px);
   }
 }
 
@@ -5423,16 +5458,16 @@ button {
   }
 
   .player-meta {
-    height: 42px;
+    height: 36px;
   }
 
   .player-art {
-    width: 64px;
-    height: 64px;
+    width: 52px;
+    height: 52px;
   }
 
   .player-copy h3 {
-    font-size: 18px;
+    font-size: 17px;
   }
 
   .stage-player1,
@@ -5469,6 +5504,142 @@ button {
 
   .player-transport {
     flex-wrap: wrap;
+  }
+}
+
+/* Keep the track list visible on short screens: the player compacts and the
+   host scrolls instead of pushing the library out of the window. */
+@media (max-height: 820px) {
+  .topbar {
+    padding: 12px 22px;
+  }
+
+  .main {
+    padding: 16px 22px 22px;
+  }
+
+  .sidebar {
+    gap: 14px;
+    padding: 14px 12px;
+  }
+
+  .statusbar {
+    padding: 4px 14px;
+    font-size: 9.5px;
+  }
+
+  .player-host {
+    max-height: 56vh;
+  }
+
+  .player-top {
+    padding-top: 5px;
+  }
+
+  .player-art {
+    width: clamp(42px, 4vw, 56px);
+    height: clamp(42px, 4vw, 56px);
+  }
+
+  .player-copy h3 {
+    font-size: clamp(14px, 1.25vw, 19px);
+  }
+
+  .player-copy p {
+    font-size: clamp(10.5px, 0.85vw, 12.5px);
+  }
+
+  .player-meta {
+    height: 32px;
+  }
+
+  .player-transport {
+    margin-top: 3px;
+    padding-bottom: 3px;
+  }
+
+  .transport-play {
+    width: 32px;
+    height: 32px;
+  }
+
+  .transport-btn {
+    width: 30px;
+    height: 30px;
+  }
+
+  .player-wave {
+    height: 62px;
+    margin-top: 3px;
+  }
+
+  .player-cue-bar {
+    padding: 3px 12px 5px;
+  }
+
+  .player-cues-btn,
+  .cue-slot {
+    height: 34px;
+  }
+
+  .player-cues-btn {
+    width: 104px;
+    font-size: 11px;
+  }
+
+  .player-info-panel {
+    max-height: min(280px, 38vh);
+    padding: 10px 14px 12px;
+  }
+
+  .pip-actions {
+    margin: 0 -14px 8px;
+    padding: 8px 14px 6px;
+  }
+
+  .player-info-panel .player-art {
+    width: 112px;
+    height: 112px;
+  }
+
+  .pip-grid input,
+  .pip-grid textarea {
+    padding: 5px 8px;
+  }
+}
+
+@media (max-height: 640px) {
+  .player-host {
+    max-height: 52vh;
+  }
+
+  .player-wave {
+    height: 50px;
+  }
+
+  .player-overview {
+    height: 20px;
+  }
+
+  .player-overview-canvas {
+    height: 20px;
+  }
+
+  .player-info-panel {
+    max-height: min(220px, 36vh);
+  }
+
+  .player-info-panel .player-art {
+    width: 84px;
+    height: 84px;
+  }
+
+  .player-cue-bar .player-tabs {
+    display: none;
+  }
+
+  .main {
+    padding: 12px 18px 18px;
   }
 }
 

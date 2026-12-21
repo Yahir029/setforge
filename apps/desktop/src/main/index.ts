@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, protocol, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, protocol, screen, shell } from 'electron'
 import { join } from 'node:path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import { APP_ID, APP_NAME } from '@setforge/core'
@@ -71,11 +71,14 @@ function createMainWindow(): BrowserWindow {
     return mainWindow
   }
 
+  const workArea = screen.getPrimaryDisplay().workAreaSize
+  const initialWidth = Math.min(1920, Math.max(480, workArea.width - 40))
+  const initialHeight = Math.min(1200, Math.max(480, workArea.height - 40))
   const window = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 1080,
-    minHeight: 700,
+    width: initialWidth,
+    height: initialHeight,
+    minWidth: Math.min(960, initialWidth),
+    minHeight: Math.min(600, initialHeight),
     show: false,
     autoHideMenuBar: true,
     backgroundColor: '#08090d',

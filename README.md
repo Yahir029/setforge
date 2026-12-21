@@ -8,7 +8,7 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** v0.1.6 — Corregir artista/título re-busca los metadatos de la canción correcta.
+**Status:** v0.1.7 — Scratch audible al arrastrar la onda, reimportación segura y reproductor adaptable.
 
 ## What works today
 
@@ -91,6 +91,15 @@ Library data lives in the Electron user-data folder:
 - Linux: `~/.config/SetForge/setforge.db`
 - macOS: `~/Library/Application Support/SetForge/setforge.db`
 - Windows: `%APPDATA%\SetForge\setforge.db`
+
+## 📦 Release notes v0.1.7
+
+- **Scratch audible al arrastrar la onda:** al mover la forma de onda suena el efecto de disco girando, con velocidad y dirección según el arrastre (hacia la izquierda avanza, hacia la derecha retrocede). Funciona con archivos locales y con pistas en streaming de Drive, sin descargarlas. Al soltar, la reproducción continúa en la nueva posición.
+- **Reimportar carpetas ya no sobrescribe metadatos:** si una carpeta contiene pistas que ya están en la biblioteca, se conservan tal cual (título, artista, álbum, género, carátula y demás ediciones manuales). Solo se importan los archivos nuevos. La opción de excluir pistas menores de 10 s tampoco elimina pistas que ya existían.
+- **Metadatos y carátulas al día:** al guardar cambios en el panel de información, la lista se actualiza al instante y la carátula nueva se muestra sin reiniciar (aunque se guarde con el mismo nombre de archivo). Si una carátula falla, se recupera automáticamente cuando vuelve a estar disponible.
+- **Reproductor adaptable:** en pantallas bajas o angostas el reproductor se compacta y la lista de pistas sigue visible; el panel de información mantiene siempre accesibles sus botones de Descartar y Guardar. La ventana inicial se ajusta al tamaño de pantalla.
+- **Shuffle sin repeticiones:** cada pista suena una vez por ciclo y al terminar se genera un nuevo orden. Incluye botón de **Repetir** con modos desactivado, toda la lista y una pista (con indicador “1”), y el modo elegido se conserva al reiniciar.
+- **Onda en vivo al arrastrar:** la forma de onda y el cabezal de la vista general siguen el punto de arrastre en tiempo real.
 
 ## 📦 Release notes v0.1.6
 

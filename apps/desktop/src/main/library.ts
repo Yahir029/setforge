@@ -8,7 +8,7 @@ import { camelotForKey } from '@setforge/core'
 import type { Track } from '@setforge/core'
 import type { ImportProgress, ImportSummary } from '../shared/ipc'
 import { saveArtworkData } from './artwork'
-import { getDb, deleteTrack, hasTrack, upsertTrack } from './db'
+import { getDb, deleteTrack, getTrack, upsertTrack } from './db'
 import { cloudSync, uploadAudioToDrive } from './cloud'
 
 export { getArtworkDir } from './artwork'
@@ -109,9 +109,18 @@ async function collectAudioFiles(root: string): Promise<string[]> {
 
 async function importFile(filePath: string): Promise<{ created: boolean; trackId: string; duration: number }> {
   const absolutePath = resolve(filePath)
-  const fileInfo = await stat(absolutePath)
   const trackId = trackIdForPath(absolutePath)
-  const existed = hasTrack(trackId)
+  const existing = getTrack(trackId)
+
+  // Re-importing a folder (or the watch-folder timer firing) must never
+  // overwrite metadata the user corrected in the app. Files already in the
+  // library are left exactly as they are; only genuinely new files are read
+  // and imported.
+  if (existing) {
+    return { created: false, trackId, duration: existing.duration ?? 0 }
+  }
+
+  const fileInfo = await stat(absolutePath)
 
   // Hashing reads the whole file. Cloud sync computes it lazily on demand,
   // so we skip it during import to keep large Windows libraries responsive.
@@ -166,7 +175,7 @@ async function importFile(filePath: string): Promise<{ created: boolean; trackId
   }
 
   upsertTrack(track)
-  return { created: !existed, trackId, duration: track.duration ?? 0 }
+  return { created: true, trackId, duration: track.duration ?? 0 }
 }
 
 export async function importM3U(
@@ -214,7 +223,12 @@ export async function importM3U(
         const exists = await stat(file).then(s => s.isFile()).catch(() => false)
         if (!exists) throw new Error('archivo no encontrado')
         const result = await importFile(file)
-        if (options?.excludeTracksUnder10s && (result.duration ?? 0) > 0 && (result.duration ?? 0) < 10) {
+        if (
+          result.created &&
+          options?.excludeTracksUnder10s &&
+          (result.duration ?? 0) > 0 &&
+          (result.duration ?? 0) < 10
+        ) {
           deleteTrack(result.trackId)
         } else {
           if (result.created) summary.imported += 1
@@ -295,7 +309,12 @@ export async function importFolder(
 
       try {
         const result = await importFile(file)
-        if (options?.excludeTracksUnder10s && (result.duration ?? 0) > 0 && (result.duration ?? 0) < 10) {
+        if (
+          result.created &&
+          options?.excludeTracksUnder10s &&
+          (result.duration ?? 0) > 0 &&
+          (result.duration ?? 0) < 10
+        ) {
           deleteTrack(result.trackId)
           // Count as skipped by not incrementing imported/updated.
         } else {

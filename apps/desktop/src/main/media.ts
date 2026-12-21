@@ -192,7 +192,8 @@ async function serveArtwork(filename: string): Promise<Response> {
       return new Response(data, {
         headers: {
           'Content-Type': mimeForExtension(extname(fullPath)),
-          'Cache-Control': 'public, max-age=86400'
+          // Covers are overwritten under the same filename; never serve stale.
+          'Cache-Control': 'no-store'
         }
       })
     } catch {

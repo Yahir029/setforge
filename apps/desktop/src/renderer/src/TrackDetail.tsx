@@ -19,6 +19,8 @@ const CUE_COLORS = [
 const WAVE_HEIGHT = 92
 const OVERVIEW_HEIGHT = 26
 const WINDOW_SECONDS = 32
+const SCRATCH_MAX_BYTES = 100 * 1024 * 1024
+const SCRATCH_MAX_SECONDS = 10 * 60
 
 function formatTrackKey(track: Track): string {
   const format = loadSettings().keyDisplayFormat
@@ -40,10 +42,44 @@ interface TrackDetailProps {
   refreshKey: number
   autoPlayNonce?: number
   onClose: () => void
-  onChanged: () => void
+  onChanged: () => void | Promise<void>
   onError: (message: string) => void
   queue?: string[]
   onSelectTrack?: (id: string) => void
+}
+
+type RepeatMode = 'off' | 'all' | 'one'
+
+function shuffleIds(ids: string[]): string[] {
+  const copy = [...ids]
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1))
+    const current = copy[index]
+    copy[index] = copy[swap] ?? current
+    copy[swap] = current ?? copy[swap]
+  }
+  return copy
+}
+
+function buildShuffleOrder(
+  ids: string[],
+  currentId?: string | null,
+  avoidFirst?: string | null
+): { order: string[]; index: number } {
+  const unique = ids.filter((id, index) => ids.indexOf(id) === index)
+  if (unique.length === 0) return { order: [], index: -1 }
+  if (currentId && unique.includes(currentId)) {
+    const rest = shuffleIds(unique.filter((id) => id !== currentId))
+    return { order: [currentId, ...rest], index: 0 }
+  }
+  const order = shuffleIds(unique)
+  if (avoidFirst && order.length > 1 && order[0] === avoidFirst) {
+    const swap = 1 + Math.floor(Math.random() * (order.length - 1))
+    const first = order[0]
+    order[0] = order[swap] ?? first
+    order[swap] = first ?? order[swap]
+  }
+  return { order, index: -1 }
 }
 
 interface InfoDraft {
@@ -118,6 +154,7 @@ type IconName =
   | 'prev'
   | 'next'
   | 'shuffle'
+  | 'repeat'
   | 'back'
   | 'forward'
   | 'info'
@@ -164,6 +201,14 @@ function Icon({ name, size = 16 }: { name: IconName; size?: number }): ReactNode
         <path d="M21 16v5h-5" />
         <path d="M15 15l6 6" />
         <path d="M4 4l5 5" />
+      </>
+    ),
+    repeat: (
+      <>
+        <path d="m17 2 4 4-4 4" />
+        <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+        <path d="m7 22-4-4 4-4" />
+        <path d="M21 13v1a4 4 0 0 1-4 4H3" />
       </>
     ),
     back: (
@@ -261,6 +306,10 @@ export default function TrackDetail({
   const [shuffle, setShuffle] = useState(
     () => window.localStorage.getItem('setforge.playerShuffle') === '1'
   )
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(() => {
+    const saved = window.localStorage.getItem('setforge.playerRepeat')
+    return saved === 'all' || saved === 'one' ? saved : 'off'
+  })
   const [showGrid, setShowGrid] = useState(true)
   const [showGridControls, setShowGridControls] = useState(false)
   const [jumpSize, setJumpSize] = useState(4)
@@ -313,9 +362,13 @@ export default function TrackDetail({
   const playCountedRef = useRef<string | null>(null)
   const autoplayRef = useRef(false)
   const pendingAutoplayRef = useRef(false)
+  const shuffleOrderRef = useRef<string[]>([])
+  const shuffleIndexRef = useRef(-1)
+  const trackIdRef = useRef(trackId)
+  trackIdRef.current = trackId
 
   const load = useCallback(
-    async (reset: boolean): Promise<void> => {
+    async (reset: boolean): Promise<TrackDetailPayload | null> => {
       setLoading(true)
       try {
         const payload = await window.api.library.getTrackDetail(trackId)
@@ -325,10 +378,12 @@ export default function TrackDetail({
           setMediaDuration(0)
           setPlaying(false)
         }
+        return payload
       } catch (error) {
         onError(
           error instanceof Error ? error.message : 'No se pudo cargar el track.'
         )
+        return null
       } finally {
         setLoading(false)
       }
@@ -540,10 +595,17 @@ export default function TrackDetail({
       const audio = audioRef.current
       if (audio) {
         const total = audio.duration
+        // While the waveform is being dragged the media element is paused, so
+        // audio.currentTime stays frozen. Follow the scrub target instead of
+        // redrawing the old position every frame (which made the wave freeze).
+        const shownTime =
+          scratchRef.current.active || dragRef.current
+            ? scrubTargetRef.current
+            : audio.currentTime
         if (Number.isFinite(total) && total > 0) {
-          drawMainWave(audio.currentTime)
+          drawMainWave(shownTime)
           if (overviewPlayheadRef.current) {
-            overviewPlayheadRef.current.style.left = `${clamp(audio.currentTime / total, 0, 1) * 100}%`
+            overviewPlayheadRef.current.style.left = `${clamp(shownTime / total, 0, 1) * 100}%`
           }
         }
       }
@@ -625,28 +687,31 @@ export default function TrackDetail({
 
   // Decode the track once so scratching can play smooth varispeed audio.
   useEffect(() => {
+    if (!detail || detail.track.id !== trackId) return
     let cancelled = false
     scrubDataRef.current = null
     const AudioCtor = window.AudioContext
     if (!AudioCtor) return
-
-    // Cloud-only tracks are streamed on demand; decoding them here would fetch
-    // the whole file. Scratch stays silent until the track is downloaded.
-    const localFilePath = detail?.track.id === trackId ? detail.track.filePath : null
-    if (!localFilePath) return
+    if ((detail.track.fileSize ?? 0) > SCRATCH_MAX_BYTES) return
 
     const context = audioContextRef.current ?? new AudioCtor()
     audioContextRef.current = context
+    if (context.state === 'suspended') {
+      void context.resume().catch(() => undefined)
+    }
 
     const load = async (): Promise<void> => {
       try {
+        // The media URL streams local files and Drive audio alike. Decoding
+        // keeps the buffer in memory only (never writes to disk), so cloud
+        // tracks also get the turntable scratch effect while streaming.
         const response = await fetch(`setforge-media://audio/${trackId}`)
         if (!response.ok) return
         const bytes = await response.arrayBuffer()
         // Avoid decoding huge files (long mixes) just for scratching.
-        if (bytes.byteLength > 100 * 1024 * 1024) return
+        if (bytes.byteLength > SCRATCH_MAX_BYTES) return
         const buffer = await context.decodeAudioData(bytes)
-        if (buffer.duration > 10 * 60) return
+        if (buffer.duration > SCRATCH_MAX_SECONDS) return
         if (!cancelled) scrubDataRef.current = { trackId, buffer, reversed: null }
       } catch {
         // If decoding fails the scratch stays silent; normal playback still works.
@@ -657,7 +722,7 @@ export default function TrackDetail({
     return () => {
       cancelled = true
     }
-  }, [trackId, detail?.track.id, detail?.track.filePath])
+  }, [trackId, detail?.track.id, detail?.track.fileSize])
 
   // Release audio memory when the player closes or the track changes.
   useEffect(() => {
@@ -681,11 +746,23 @@ export default function TrackDetail({
   const playScratchGrain = useCallback((position: number, speed: number): void => {
     const context = audioContextRef.current
     const data = scrubDataRef.current
-    if (!context || !data || context.state === 'closed') return
+    if (!context || !data || data.trackId !== trackIdRef.current || context.state === 'closed') {
+      return
+    }
+    if (context.state === 'suspended') {
+      void context.resume().catch(() => undefined)
+      return
+    }
+    if (context.state !== 'running') return
 
     const now = performance.now()
-    if (now - lastGrainAtRef.current < 38) return
+    if (now - lastGrainAtRef.current < 32) return
     lastGrainAtRef.current = now
+
+    const totalSeconds = data.buffer.duration
+    // At the very start/end there is no audio left in the drag direction.
+    if (speed >= 0 && position >= totalSeconds - 0.01) return
+    if (speed < 0 && position <= 0.01) return
 
     const backward = speed < 0
     if (backward && !data.reversed) {
@@ -695,12 +772,12 @@ export default function TrackDetail({
     if (!buffer) return
 
     // Pitch follows drag speed, so slow moves sound slow and flicks sound fast.
-    const rate = clamp(0.42 + Math.sqrt(Math.abs(speed)) * 0.32, 0.42, 2.1)
-    const grainSeconds = 0.16
+    const rate = clamp(0.42 + Math.sqrt(Math.abs(speed)) * 0.34, 0.42, 2.2)
+    const grainSeconds = 0.18
     const offset = clamp(
-      backward ? data.buffer.duration - position : position,
+      backward ? totalSeconds - position : position,
       0,
-      Math.max(0, data.buffer.duration - 0.02)
+      Math.max(0, totalSeconds - 0.02)
     )
 
     const source = context.createBufferSource()
@@ -710,8 +787,9 @@ export default function TrackDetail({
     const gain = context.createGain()
     const start = context.currentTime + 0.008
     const fade = 0.025
-    // ~3 grains overlap, so scale down to avoid clipping.
-    const level = volumeRef.current * 0.26
+    // ~5 grains overlap; keep the level close to normal playback so the
+    // scratch is clearly audible over the previous position.
+    const level = clamp(volumeRef.current, 0, 1) * 0.65
     gain.gain.setValueAtTime(0, start)
     gain.gain.linearRampToValueAtTime(level, start + fade)
     gain.gain.setValueAtTime(level, start + grainSeconds - fade)
@@ -760,7 +838,16 @@ export default function TrackDetail({
       // Pause real playback while scratching so only the scrub sound is heard.
       if (audio && !audio.paused) audio.pause()
       const context = audioContextRef.current
-      if (context && context.state === 'suspended') void context.resume()
+      if (context && context.state === 'suspended') {
+        void context
+          .resume()
+          .then(() => {
+            if (scratchRef.current.active && dragRef.current?.moved) {
+              playScratchGrain(scrubTargetRef.current, scrubSpeedRef.current || 0.6)
+            }
+          })
+          .catch(() => undefined)
+      }
       dragRef.current = {
         startX: event.clientX,
         startTime: time,
@@ -770,7 +857,7 @@ export default function TrackDetail({
       }
       setDragging(true)
     },
-    [time]
+    [playScratchGrain, time]
   )
 
   const handleWavePointerMove = useCallback(
@@ -853,8 +940,31 @@ export default function TrackDetail({
     [duration, seekTo]
   )
 
+  const restartCurrent = useCallback((): void => {
+    const audio = audioRef.current
+    if (!audio) return
+    audio.currentTime = 0
+    setTime(0)
+    void audio.play().catch(() => undefined)
+  }, [])
+
   const queueIds = queue ?? []
-  const currentIndex = queueIds.indexOf(trackId)
+  const queueKey = queueIds.join('\u0000')
+
+  // Build a fresh shuffle permutation whenever shuffle is enabled or the queue
+  // changes. The current track goes first, so every other track plays exactly
+  // once in random order before the cycle repeats.
+  useEffect(() => {
+    if (!shuffle) {
+      shuffleOrderRef.current = []
+      shuffleIndexRef.current = -1
+      return
+    }
+    const built = buildShuffleOrder(queueIds, trackIdRef.current)
+    shuffleOrderRef.current = built.order
+    shuffleIndexRef.current = built.index
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shuffle, queueKey])
 
   const playTrackById = useCallback(
     (id: string): void => {
@@ -866,45 +976,116 @@ export default function TrackDetail({
     [onSelectTrack, trackId]
   )
 
-  const playNext = useCallback((): void => {
-    if (queueIds.length === 0) {
-      seekTo(duration)
-      return
-    }
-    if (shuffle) {
-      const choices = queueIds.filter((id) => id !== trackId)
-      const pool = choices.length > 0 ? choices : queueIds
-      const pick = pool[Math.floor(Math.random() * pool.length)]
-      if (pick) playTrackById(pick)
-      return
-    }
-    const next = currentIndex >= 0 ? queueIds[currentIndex + 1] : queueIds[0]
-    if (next) playTrackById(next)
-  }, [currentIndex, duration, playTrackById, queueIds, seekTo, shuffle, trackId])
+  const playNext = useCallback(
+    (auto = false): void => {
+      const ids = queueIds.filter((id, index) => queueIds.indexOf(id) === index)
+      if (ids.length === 0) {
+        seekTo(duration)
+        return
+      }
+      if (shuffle) {
+        let order = shuffleOrderRef.current.filter((id) => ids.includes(id))
+        if (order.length === 0) {
+          const built = buildShuffleOrder(ids, trackId)
+          order = built.order
+          shuffleOrderRef.current = order
+          shuffleIndexRef.current = built.index
+        }
+        let index = order.indexOf(trackId)
+        if (index < 0) {
+          const rest = order.filter((id) => id !== trackId)
+          order = [trackId, ...rest]
+          shuffleOrderRef.current = order
+          shuffleIndexRef.current = 0
+          index = 0
+        }
+        let nextIndex = index + 1
+        if (nextIndex >= order.length) {
+          // End of the shuffled cycle: repeat off stops on auto-advance;
+          // repeat all (or a manual Next) starts a new shuffled cycle.
+          if (auto && repeatMode === 'off') return
+          if (ids.length <= 1) {
+            if (repeatMode === 'all') restartCurrent()
+            return
+          }
+          const rebuilt = buildShuffleOrder(ids, null, trackId)
+          order = rebuilt.order
+          shuffleOrderRef.current = order
+          nextIndex = order[0] === trackId ? 1 : 0
+          if (nextIndex >= order.length) return
+        }
+        const next = order[nextIndex]
+        if (next) {
+          shuffleIndexRef.current = nextIndex
+          playTrackById(next)
+        }
+        return
+      }
+      const currentIdx = ids.indexOf(trackId)
+      let nextIndex = currentIdx >= 0 ? currentIdx + 1 : 0
+      if (nextIndex >= ids.length) {
+        if (auto && repeatMode === 'off') return
+        nextIndex = 0
+      }
+      const next = ids[nextIndex]
+      if (!next) return
+      if (next === trackId) {
+        if (auto) restartCurrent()
+        return
+      }
+      playTrackById(next)
+    },
+    [duration, playTrackById, queueIds, repeatMode, restartCurrent, seekTo, shuffle, trackId]
+  )
 
   const playPrev = useCallback((): void => {
     if (time > 3) {
       seekTo(0)
       return
     }
-    if (queueIds.length === 0) {
+    const ids = queueIds.filter((id, index) => queueIds.indexOf(id) === index)
+    if (ids.length === 0) {
       seekTo(0)
       return
     }
     if (shuffle) {
-      const choices = queueIds.filter((id) => id !== trackId)
-      const pool = choices.length > 0 ? choices : queueIds
-      const pick = pool[Math.floor(Math.random() * pool.length)]
+      const order = shuffleOrderRef.current.filter((id) => ids.includes(id))
+      const index = order.indexOf(trackId)
+      if (index > 0) {
+        const prev = order[index - 1]
+        if (prev) {
+          shuffleIndexRef.current = index - 1
+          playTrackById(prev)
+          return
+        }
+      }
+      const choices = ids.filter((id) => id !== trackId)
+      if (choices.length === 0) {
+        seekTo(0)
+        return
+      }
+      const pick = choices[Math.floor(Math.random() * choices.length)]
       if (pick) playTrackById(pick)
       return
     }
-    const prev = currentIndex > 0 ? queueIds[currentIndex - 1] : queueIds[0]
-    if (prev) playTrackById(prev)
-  }, [currentIndex, playTrackById, queueIds, seekTo, shuffle, time, trackId])
+    const currentIdx = ids.indexOf(trackId)
+    const prevIndex = currentIdx > 0 ? currentIdx - 1 : ids.length - 1
+    const prev = ids[prevIndex]
+    if (prev && prev !== trackId) playTrackById(prev)
+    else seekTo(0)
+  }, [playTrackById, queueIds, seekTo, shuffle, time, trackId])
 
   useEffect(() => {
     window.localStorage.setItem('setforge.playerShuffle', shuffle ? '1' : '0')
   }, [shuffle])
+
+  useEffect(() => {
+    window.localStorage.setItem('setforge.playerRepeat', repeatMode)
+  }, [repeatMode])
+
+  const cycleRepeatMode = useCallback((): void => {
+    setRepeatMode((mode) => (mode === 'off' ? 'all' : mode === 'all' ? 'one' : 'off'))
+  }, [])
 
   const tryAutoplay = useCallback((): void => {
     if (!pendingAutoplayRef.current) return
@@ -948,6 +1129,10 @@ export default function TrackDetail({
     if (!audio) return
 
     if (audio.paused) {
+      const context = audioContextRef.current
+      if (context && context.state === 'suspended') {
+        void context.resume().catch(() => undefined)
+      }
       try {
         await audio.play()
       } catch {
@@ -1174,8 +1359,9 @@ export default function TrackDetail({
       if (Object.keys(changed).length > 0) {
         await window.api.library.updateTrackMeta(original.id, changed)
       }
-      await load(false)
-      onChanged()
+      const afterPatch = await load(false)
+      if (afterPatch) setInfoDraft(draftForTrack(afterPatch.track))
+      await onChanged()
 
       const summary = await window.api.library.analyzeTracks([original.id], true, {
         resetWrongMetadata: identityChanged
@@ -1186,8 +1372,9 @@ export default function TrackDetail({
       if (Object.keys(manual).length > 0) {
         await window.api.library.updateTrackMeta(original.id, manual)
       }
-      await load(false)
-      onChanged()
+      const afterAnalysis = await load(false)
+      if (afterAnalysis) setInfoDraft(draftForTrack(afterAnalysis.track))
+      await onChanged()
     } catch (error) {
       onError(error instanceof Error ? error.message : 'No se pudieron guardar los cambios.')
     } finally {
@@ -1617,7 +1804,7 @@ export default function TrackDetail({
           className="transport-btn"
           type="button"
           title="Siguiente"
-          onClick={playNext}
+          onClick={() => playNext()}
         >
           <Icon name="next" />
         </button>
@@ -1625,10 +1812,34 @@ export default function TrackDetail({
           className={`transport-btn${shuffle ? ' active' : ''}`}
           type="button"
           title="Shuffle"
+          aria-label="Shuffle"
           aria-pressed={shuffle}
           onClick={() => setShuffle((value) => !value)}
         >
           <Icon name="shuffle" />
+        </button>
+        <button
+          className={`transport-btn repeat-btn${repeatMode !== 'off' ? ' active' : ''}`}
+          type="button"
+          title={
+            repeatMode === 'off'
+              ? 'Repetir: desactivado (clic: repetir todo)'
+              : repeatMode === 'all'
+                ? 'Repetir: toda la lista (clic: repetir una)'
+                : 'Repetir: una pista (clic: desactivar)'
+          }
+          aria-label={
+            repeatMode === 'off'
+              ? 'Repetir desactivado'
+              : repeatMode === 'all'
+                ? 'Repetir todo'
+                : 'Repetir una pista'
+          }
+          aria-pressed={repeatMode !== 'off'}
+          onClick={cycleRepeatMode}
+        >
+          <Icon name="repeat" />
+          {repeatMode === 'one' ? <span className="transport-badge">1</span> : null}
         </button>
 
         <span className="transport-sep" />
@@ -1785,7 +1996,7 @@ export default function TrackDetail({
   )
 
   const artworkCacheKey = track.artworkPath
-    ? `${track.artworkPath}:${track.analyzedAt ?? track.updatedAt ?? ''}`
+    ? `${track.artworkPath}:${track.updatedAt ?? ''}:${track.analyzedAt ?? ''}`
     : undefined
 
   const infoPanel =
@@ -2057,7 +2268,11 @@ export default function TrackDetail({
         }}
         onEnded={() => {
           setPlaying(false)
-          playNext()
+          if (repeatMode === 'one') {
+            restartCurrent()
+            return
+          }
+          playNext(true)
         }}
         onError={() => {
           if (!track.filePath && track.driveFileId) {

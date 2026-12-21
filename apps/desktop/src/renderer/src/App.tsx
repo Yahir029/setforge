@@ -285,9 +285,19 @@ function keyColor(key?: string): string {
 
 function TrackArt({ track }: { track: Track }): ReactNode {
   const [failed, setFailed] = useState(false)
+  const version = `${track.updatedAt ?? ''}:${track.analyzedAt ?? ''}`
   const url = track.artworkPath
-    ? `setforge-media://artwork/${encodeURIComponent(track.artworkPath)}`
+    ? `setforge-media://artwork/${encodeURIComponent(track.artworkPath)}?v=${encodeURIComponent(version)}`
     : null
+
+  // Reset the error state (and force a fresh request) whenever the artwork or
+  // its version changes. Covers are stored under the same filename per track,
+  // so without the version the web cache kept serving the old cover.
+  const prevUrlRef = useRef<string | null>(null)
+  if (prevUrlRef.current !== url) {
+    prevUrlRef.current = url
+    if (failed) setFailed(false)
+  }
 
   if (url && !failed) {
     return (
@@ -2115,10 +2125,12 @@ export default function App(): ReactNode {
     }
   }, [loadTracks, query, showError])
 
-  const handleTrackChanged = useCallback((): void => {
-    void loadStats()
-    void loadTracks(query, 0, false)
-    void refreshPlaylistsSilently()
+  const handleTrackChanged = useCallback(async (): Promise<void> => {
+    await Promise.all([
+      loadStats(),
+      loadTracks(query, 0, false),
+      refreshPlaylistsSilently()
+    ])
   }, [loadStats, loadTracks, query, refreshPlaylistsSilently])
 
   return (
