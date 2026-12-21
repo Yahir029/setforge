@@ -34,6 +34,7 @@ import { cloudSync, uploadAudioToDrive } from './cloud'
 import { hasFirebaseCredentials, hasGoogleOAuthConfig, loadFirebaseConfig, loadGoogleOAuthConfig } from './cloudConfig'
 import { runtimeSettings } from './runtime'
 import { getLogsDir, logInfo, persistRuntimeSettings } from './logger'
+import { checkForUpdates, downloadUpdate, getUpdateStatus, installUpdate, openReleasePage } from './updates'
 import { backfillMissingArtwork } from './metadata'
 import {
   addCuePoint,
@@ -1392,6 +1393,19 @@ export function registerIpcHandlers(): void {
   ipcMain.handle('system:set-confirm-quit', (_event, value: unknown) => {
     runtimeSettings.confirmBeforeQuit = value !== false
     return { ok: true }
+  })
+
+  ipcMain.handle('updates:status', () => getUpdateStatus())
+  ipcMain.handle('updates:check', async () => await checkForUpdates())
+  ipcMain.handle('updates:download', async () => {
+    await downloadUpdate()
+    return { ok: true }
+  })
+  ipcMain.handle('updates:install', () => {
+    installUpdate()
+  })
+  ipcMain.handle('updates:open-release-page', async () => {
+    await openReleasePage()
   })
 
   ipcMain.handle('playlists:list', () => getPlaylistsWithSync())

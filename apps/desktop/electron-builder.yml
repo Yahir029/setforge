@@ -4,6 +4,10 @@ executableName: setforge
 directories:
   output: release
   buildResources: build
+publish:
+  provider: github
+  owner: Yahir029
+  repo: setforge
 asarUnpack:
   - out/main/analysisWorker.js
   - out/main/chunks/**/*
@@ -17,6 +21,7 @@ linux:
       to: ffmpeg/ffmpeg
 win:
   executableName: SetForge
+  artifactName: SetForge-Setup-${version}.${ext}
   target:
     - nsis
   extraResources:
@@ -25,6 +30,7 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  artifactName: SetForge-Setup-${version}.${ext}
 mac:
   target:
     - dmg

@@ -16,7 +16,9 @@ import type {
   LibraryApi,
   PlaylistApi,
   SetForgeApi,
-  SystemApi
+  SystemApi,
+  UpdateStatus,
+  UpdatesApi
 } from '../shared/ipc'
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
@@ -151,6 +153,15 @@ const system: SystemApi = {
   setConfirmQuit: (enabled) => ipcRenderer.invoke('system:set-confirm-quit', enabled)
 }
 
+const updates: UpdatesApi = {
+  getStatus: () => ipcRenderer.invoke('updates:status'),
+  check: () => ipcRenderer.invoke('updates:check'),
+  download: () => ipcRenderer.invoke('updates:download'),
+  install: () => ipcRenderer.invoke('updates:install'),
+  openReleasePage: () => ipcRenderer.invoke('updates:open-release-page'),
+  onStatus: (listener) => subscribe<UpdateStatus>('updates:status', listener)
+}
+
 const api: SetForgeApi = {
   versions: {
     electron: process.versions.electron,
@@ -164,7 +175,8 @@ const api: SetForgeApi = {
   access,
   cloud,
   backups,
-  system
+  system,
+  updates
 }
 
 if (process.contextIsolated) {

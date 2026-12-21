@@ -236,6 +236,39 @@ export interface BackupsApi {
   remove(name: string): Promise<{ ok: boolean }>
 }
 
+export type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+
+export interface UpdateStatus {
+  state: UpdateState
+  currentVersion: string
+  availableVersion: string | null
+  downloadedVersion: string | null
+  releaseDate: string | null
+  releaseNotes: string | null
+  downloadPercent: number | null
+  bytesPerSecond: number | null
+  transferred: number | null
+  total: number | null
+  message: string | null
+  checkedAt: string | null
+}
+
+export interface UpdatesApi {
+  getStatus(): Promise<UpdateStatus>
+  check(): Promise<UpdateStatus>
+  download(): Promise<{ ok: boolean }>
+  install(): Promise<void>
+  openReleasePage(): Promise<void>
+  onStatus(listener: (status: UpdateStatus) => void): () => void
+}
+
 export interface SetForgeApi {
   versions: AppVersions
   platform: string
@@ -245,6 +278,7 @@ export interface SetForgeApi {
   cloud: CloudApi
   backups: BackupsApi
   system: SystemApi
+  updates: UpdatesApi
 }
 
 export interface AccessStatus {

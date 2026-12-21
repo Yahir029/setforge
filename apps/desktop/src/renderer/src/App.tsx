@@ -17,7 +17,8 @@ import type {
   CloudSyncProgress,
   CloudSyncResult,
   ImportProgress,
-  LibraryFolder
+  LibraryFolder,
+  UpdateStatus
 } from '../../shared/ipc'
 import ExportPage from './ExportPage'
 import ImportPage from './ImportPage'
@@ -921,6 +922,34 @@ export default function App(): ReactNode {
   const [accessStatus, setAccessStatus] = useState<AccessStatus | null>(null)
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null)
   const [cloudSyncResult, setCloudSyncResult] = useState<CloudSyncResult | null>(null)
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
+  const [updatesOpen, setUpdatesOpen] = useState(false)
+
+  const lastUpdateNoticeRef = useRef<string | null>(null)
+  useEffect(() => {
+    void window.api.updates.getStatus().then(setUpdateStatus).catch(() => undefined)
+    return window.api.updates.onStatus(setUpdateStatus)
+  }, [])
+
+  useEffect(() => {
+    if (!updateStatus) return
+    if (updateStatus.state === 'available' && lastUpdateNoticeRef.current !== `available:${updateStatus.availableVersion ?? ''}`) {
+      lastUpdateNoticeRef.current = `available:${updateStatus.availableVersion ?? ''}`
+      setToast({
+        id: Date.now(),
+        kind: 'success',
+        message: `Nueva versión disponible: v${updateStatus.availableVersion ?? '?'}. Puedes descargarla desde la barra inferior.`
+      })
+    }
+    if (updateStatus.state === 'downloaded' && lastUpdateNoticeRef.current !== `downloaded:${updateStatus.downloadedVersion ?? ''}`) {
+      lastUpdateNoticeRef.current = `downloaded:${updateStatus.downloadedVersion ?? ''}`
+      setToast({
+        id: Date.now(),
+        kind: 'success',
+        message: `Actualización v${updateStatus.downloadedVersion ?? updateStatus.availableVersion ?? '?'} descargada. Reinicia para instalar.`
+      })
+    }
+  }, [updateStatus])
 
   useEffect(() => {
     const apply = () => {
@@ -2308,8 +2337,94 @@ export default function App(): ReactNode {
             {APP_NAME} v{APP_VERSION} · Electron {versions?.electron ?? 'dev'} · Chromium{' '}
             {versions?.chrome ?? 'dev'}
           </span>
-          <span>{stats.tracks.toLocaleString('es-MX')} tracks · SQLite local</span>
+          <div className="statusbar-right">
+            {updateStatus && updateStatus.state !== 'idle' && updateStatus.state !== 'not-available' ? (
+              <button
+                type="button"
+                className={`status-update${updateStatus.state === 'available' || updateStatus.state === 'downloaded' ? ' has-update' : ''}${updateStatus.state === 'error' ? ' is-error' : ''}`}
+                onClick={() => setUpdatesOpen((open) => !open)}
+                title={updateStatus.message ?? 'Actualizaciones'}
+              >
+                {(updateStatus.state === 'available' || updateStatus.state === 'downloaded') ? <span className="status-update-dot" aria-hidden="true" /> : null}
+                <span>
+                  {updateStatus.state === 'checking'
+                    ? 'Buscando actualización…'
+                    : updateStatus.state === 'available'
+                      ? `Actualización ${updateStatus.availableVersion ?? ''} disponible`
+                      : updateStatus.state === 'downloading'
+                        ? `Descargando actualización ${Math.round(updateStatus.downloadPercent ?? 0)}%`
+                        : updateStatus.state === 'downloaded'
+                          ? `Actualización ${updateStatus.downloadedVersion ?? updateStatus.availableVersion ?? ''} lista`
+                          : updateStatus.state === 'error'
+                            ? 'Error de actualización'
+                            : 'Actualización'}
+                </span>
+              </button>
+            ) : null}
+            <span>{stats.tracks.toLocaleString('es-MX')} tracks · SQLite local</span>
+          </div>
         </footer>
+
+        {updatesOpen && updateStatus ? (
+          <div className="update-panel" role="dialog" aria-label="Actualización">
+            <div className="update-panel-head">
+              <strong>Actualización de SetForge</strong>
+              <button type="button" className="update-panel-close" onClick={() => setUpdatesOpen(false)}>×</button>
+            </div>
+            <div className="update-panel-body">
+              <p className="update-panel-version">Versión actual: v{APP_VERSION}</p>
+              {updateStatus.availableVersion ? (
+                <p className="update-panel-version">
+                  {updateStatus.state === 'downloaded' ? 'Descargada' : 'Disponible'}: v{updateStatus.availableVersion}
+                </p>
+              ) : null}
+              {updateStatus.state === 'checking' ? <p>Buscando actualizaciones…</p> : null}
+              {updateStatus.state === 'not-available' ? <p>Ya tienes la última versión.</p> : null}
+              {updateStatus.state === 'downloading' ? (
+                <div className="update-progress">
+                  <div className="update-progress-bar">
+                    <div className="update-progress-fill" style={{ width: `${Math.max(0, Math.min(100, updateStatus.downloadPercent ?? 0))}%` }} />
+                  </div>
+                  <p>{Math.round(updateStatus.downloadPercent ?? 0)}%</p>
+                </div>
+              ) : null}
+              {updateStatus.state === 'downloaded' ? (
+                <p>La actualización se descargó. Reinicia SetForge para instalarla.</p>
+              ) : null}
+              {updateStatus.state === 'error' ? (
+                <p className="update-panel-error">{updateStatus.message ?? 'No se pudo comprobar la actualización.'}</p>
+              ) : null}
+            </div>
+            <div className="update-panel-actions">
+              {updateStatus.state === 'available' ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => { void window.api.updates.download() }}
+                >
+                  Descargar actualización
+                </button>
+              ) : null}
+              {updateStatus.state === 'downloaded' ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => { void window.api.updates.install() }}
+                >
+                  Reiniciar e instalar
+                </button>
+              ) : null}
+              {(updateStatus.state === 'error' || updateStatus.state === 'not-available' || updateStatus.state === 'idle') ? (
+                <button type="button" className="btn" onClick={() => { void window.api.updates.check() }}>
+                  Buscar actualizaciones
+                </button>
+              ) : null}
+              <button type="button" className="btn" onClick={() => { void window.api.updates.openReleasePage() }}>
+                Ver en GitHub
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {trackMenu ? (

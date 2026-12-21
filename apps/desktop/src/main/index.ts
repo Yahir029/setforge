@@ -7,6 +7,7 @@ import { cloudSync } from './cloud'
 import { hasFirebaseCredentials, loadFirebaseConfig } from './cloudConfig'
 import { closeDb, getDb } from './db'
 import { registerIpcHandlers, setAccessSessionHandler } from './ipc'
+import { initUpdates } from './updates'
 import { ensureSetforgeStructure } from './drive'
 import { installLogger, loadRuntimeSettings, logInfo } from './logger'
 import { registerMediaProtocol } from './media'
@@ -286,6 +287,8 @@ app.whenReady().then(async () => {
     } else {
       createLoginWindow()
     }
+
+    initUpdates()
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length > 0) return
