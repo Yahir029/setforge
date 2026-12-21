@@ -135,7 +135,10 @@ function ensureInitialized(): void {
   })
 
   autoUpdater.on('error', (error) => {
-    const message = error instanceof Error ? error.message : String(error)
+    const raw = error instanceof Error ? error.message : String(error)
+    const message = /404|releases\.atom|authentication token/i.test(raw)
+      ? 'No se pudo comprobar actualizaciones (el repositorio de releases no es público o no tiene metadata accesible).'
+      : raw
     setStatus({
       state: 'error',
       message,

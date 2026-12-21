@@ -949,6 +949,10 @@ button {
   color: #ff9d9d;
 }
 
+.status-update.is-current {
+  color: #9ad9b2;
+}
+
 .status-update-dot {
   width: 8px;
   height: 8px;

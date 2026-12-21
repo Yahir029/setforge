@@ -2338,10 +2338,10 @@ export default function App(): ReactNode {
             {versions?.chrome ?? 'dev'}
           </span>
           <div className="statusbar-right">
-            {updateStatus && updateStatus.state !== 'idle' && updateStatus.state !== 'not-available' ? (
+            {updateStatus && updateStatus.state !== 'idle' ? (
               <button
                 type="button"
-                className={`status-update${updateStatus.state === 'available' || updateStatus.state === 'downloaded' ? ' has-update' : ''}${updateStatus.state === 'error' ? ' is-error' : ''}`}
+                className={`status-update${updateStatus.state === 'available' || updateStatus.state === 'downloaded' ? ' has-update' : ''}${updateStatus.state === 'error' ? ' is-error' : ''}${updateStatus.state === 'not-available' ? ' is-current' : ''}`}
                 onClick={() => setUpdatesOpen((open) => !open)}
                 title={updateStatus.message ?? 'Actualizaciones'}
               >
@@ -2357,7 +2357,9 @@ export default function App(): ReactNode {
                           ? `Actualización ${updateStatus.downloadedVersion ?? updateStatus.availableVersion ?? ''} lista`
                           : updateStatus.state === 'error'
                             ? 'Error de actualización'
-                            : 'Actualización'}
+                            : updateStatus.state === 'not-available'
+                              ? `Última versión en uso (v${APP_VERSION})`
+                              : 'Actualización'}
                 </span>
               </button>
             ) : null}
@@ -2379,7 +2381,7 @@ export default function App(): ReactNode {
                 </p>
               ) : null}
               {updateStatus.state === 'checking' ? <p>Buscando actualizaciones…</p> : null}
-              {updateStatus.state === 'not-available' ? <p>Ya tienes la última versión.</p> : null}
+              {updateStatus.state === 'not-available' ? <p>Estás usando la última versión (v{APP_VERSION}).</p> : null}
               {updateStatus.state === 'downloading' ? (
                 <div className="update-progress">
                   <div className="update-progress-bar">

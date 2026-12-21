@@ -8,7 +8,7 @@ to your DJ software.
 
 ![SetForge desktop](docs/screenshot.png)
 
-**Status:** v0.1.8 — Aviso de actualizaciones dentro de la app (Windows/Linux), scratch audible y reimportación segura.
+**Status:** v0.1.9 — Aviso de actualizaciones dentro de la app (Windows/Linux), scratch audible y reimportación segura.
 
 ## What works today
 
@@ -91,6 +91,10 @@ Library data lives in the Electron user-data folder:
 - Linux: `~/.config/SetForge/setforge.db`
 - macOS: `~/Library/Application Support/SetForge/setforge.db`
 - Windows: `%APPDATA%\SetForge\setforge.db`
+
+## 📦 Release notes v0.1.9
+
+- **Estado de actualización más claro:** después de buscar actualizaciones, la barra inferior muestra “Última versión en uso (vX)” cuando ya estás al día.
 
 ## 📦 Release notes v0.1.8
 
